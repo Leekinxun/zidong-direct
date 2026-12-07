@@ -10,17 +10,23 @@ import (
 	"web-db-client/internal/config"
 	"web-db-client/internal/crypto"
 	"web-db-client/internal/db"
+	"web-db-client/internal/llm"
 	"web-db-client/internal/store"
 )
 
 type Server struct {
-	cfg       config.Config
-	store     *store.ConnectionStore
-	pools     *db.PoolManager
-	auth      *AuthHandler
-	staticDir string
-	terminals terminalSessions
-	sshHosts  *store.SSHHostStore
+	cfg        config.Config
+	store      *store.ConnectionStore
+	pools      *db.PoolManager
+	auth       *AuthHandler
+	staticDir  string
+	terminals  terminalSessions
+	sshHosts   *store.SSHHostStore
+	llmStore   *llm.Store
+	aiSessions *llm.SessionStore
+	aiTimeline *llm.TimelineStore
+	aiRuns     *aiRunManager
+	apiClient  *store.APIClientStore
 }
 
 func NewServer(cfg config.Config, st *store.ConnectionStore, pools *db.PoolManager, cipher *crypto.Cipher, staticDir string, sshHosts *store.SSHHostStore) *Server {
@@ -31,7 +37,24 @@ func NewServer(cfg config.Config, st *store.ConnectionStore, pools *db.PoolManag
 		auth:      NewAuthHandler(cfg, cipher),
 		staticDir: staticDir,
 		sshHosts:  sshHosts,
+		aiRuns:    newAIRunManager(),
 	}
+}
+
+func (s *Server) SetLLMStore(st *llm.Store) *Server {
+	s.llmStore = st
+	return s
+}
+
+func (s *Server) SetAIStores(sessions *llm.SessionStore, timeline *llm.TimelineStore) *Server {
+	s.aiSessions = sessions
+	s.aiTimeline = timeline
+	return s
+}
+
+func (s *Server) SetAPIClientStore(st *store.APIClientStore) *Server {
+	s.apiClient = st
+	return s
 }
 
 func (s *Server) Handler() http.Handler {
@@ -78,6 +101,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/import", s.handleImport)
 	s.addTerminalRoutes(mux)
 	s.addSSHHostRoutes(mux)
+	s.addAIRoutes(mux)
+	s.addMilvusRoutes(mux)
+	s.addRedisRoutes(mux)
+	s.addMongoRoutes(mux)
+	s.addSearchAndVectorRoutes(mux)
+	s.addAPIClientRoutes(mux)
 
 	mux.Handle("/", s.spaHandler())
 
@@ -115,6 +144,10 @@ func (s *Server) spaHandler() http.Handler {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte("Web UI build not found. Build frontend into static directory."))
 	})
+}
+
+func routeConnectionID(r *http.Request) string {
+	return r.PathValue("id")
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

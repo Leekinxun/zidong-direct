@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/pkg/sftp"
+
 	"web-db-client/internal/config"
 	"web-db-client/internal/db"
 	"web-db-client/internal/ssh"
@@ -28,9 +30,77 @@ const (
 
 type terminalSession struct {
 	terminal *ssh.Terminal
+	sftp     *sftp.Client
+	sftpMu   sync.Mutex
 	timer    *time.Timer
 	attached bool
 	done     chan struct{}
+}
+
+func (entry *terminalSession) getSFTP() (*sftp.Client, error) {
+	entry.sftpMu.Lock()
+	defer entry.sftpMu.Unlock()
+	if entry.sftp != nil {
+		return entry.sftp, nil
+	}
+	if entry.terminal == nil {
+		return nil, errors.New("terminal closed")
+	}
+	sshClient := entry.terminal.SSHClient()
+	if sshClient == nil {
+		return nil, errors.New("当前终端不支持 SFTP 文件传输")
+	}
+	client, err := sftp.NewClient(sshClient)
+	if err != nil {
+		return nil, err
+	}
+	entry.sftp = client
+	return client, nil
+}
+
+func (entry *terminalSession) runSSHCommand(cmd string, timeout time.Duration) (string, error) {
+	if entry.terminal == nil {
+		return "", errors.New("terminal closed")
+	}
+	sshClient := entry.terminal.SSHClient()
+	if sshClient == nil {
+		return "", errors.New("当前终端不支持远程命令执行")
+	}
+	session, err := sshClient.NewSession()
+	if err != nil {
+		return "", fmt.Errorf("创建 SSH 执行会话失败: %w", err)
+	}
+	defer session.Close()
+
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+
+	type execResult struct {
+		output []byte
+		err    error
+	}
+
+	done := make(chan execResult, 1)
+	go func() {
+		out, runErr := session.CombinedOutput(cmd)
+		done <- execResult{output: out, err: runErr}
+	}()
+
+	select {
+	case res := <-done:
+		trimmedOut := strings.TrimSpace(string(res.output))
+		if res.err != nil {
+			if trimmedOut != "" {
+				return trimmedOut, fmt.Errorf("%s", trimmedOut)
+			}
+			return "", res.err
+		}
+		return string(res.output), nil
+	case <-time.After(timeout):
+		_ = session.Close()
+		return "", fmt.Errorf("命令执行超时（超过 %v）", timeout)
+	}
 }
 
 type terminalSessions struct {
@@ -91,6 +161,12 @@ func (sessions *terminalSessions) active(id string) *ssh.Terminal {
 	return nil
 }
 
+func (sessions *terminalSessions) get(id string) *terminalSession {
+	sessions.mu.Lock()
+	defer sessions.mu.Unlock()
+	return sessions.sessions[id]
+}
+
 func (sessions *terminalSessions) close(id string, unattachedOnly bool) {
 	sessions.mu.Lock()
 	entry := sessions.sessions[id]
@@ -108,6 +184,12 @@ func (entry *terminalSession) close() {
 	if entry.timer != nil {
 		entry.timer.Stop()
 	}
+	entry.sftpMu.Lock()
+	if entry.sftp != nil {
+		_ = entry.sftp.Close()
+		entry.sftp = nil
+	}
+	entry.sftpMu.Unlock()
 	if entry.terminal != nil {
 		entry.terminal.Close()
 	}
@@ -137,6 +219,21 @@ func (s *Server) addTerminalRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/terminal/sessions/{id}/resize", s.handleTerminalResize)
 	mux.HandleFunc("DELETE /api/terminal/sessions/{id}", s.handleCloseTerminal)
 	mux.HandleFunc("POST /api/system/reset", s.handleSystemReset)
+
+	mux.HandleFunc("GET /api/terminal/sessions/{id}/sftp/list", s.handleSFTPList)
+	mux.HandleFunc("POST /api/terminal/sessions/{id}/sftp/upload", s.handleSFTPUpload)
+	mux.HandleFunc("GET /api/terminal/sessions/{id}/sftp/download", s.handleSFTPDownload)
+	mux.HandleFunc("POST /api/terminal/sessions/{id}/sftp/mkdir", s.handleSFTPMkdir)
+	mux.HandleFunc("POST /api/terminal/sessions/{id}/sftp/delete", s.handleSFTPDelete)
+
+	mux.HandleFunc("GET /api/terminal/sessions/{id}/docker/status", s.handleDockerStatus)
+	mux.HandleFunc("GET /api/terminal/sessions/{id}/docker/containers", s.handleDockerContainers)
+	mux.HandleFunc("POST /api/terminal/sessions/{id}/docker/containers/action", s.handleDockerContainerAction)
+	mux.HandleFunc("GET /api/terminal/sessions/{id}/docker/containers/logs", s.handleDockerContainerLogs)
+	mux.HandleFunc("GET /api/terminal/sessions/{id}/docker/images", s.handleDockerImages)
+	mux.HandleFunc("DELETE /api/terminal/sessions/{id}/docker/images", s.handleDockerImageRemove)
+	mux.HandleFunc("POST /api/terminal/sessions/{id}/docker/images/remove", s.handleDockerImageRemove)
+	mux.HandleFunc("POST /api/terminal/sessions/{id}/docker/prune", s.handleDockerPrune)
 }
 
 type terminalDimensions struct {
@@ -186,10 +283,16 @@ func (s *Server) handleOpenTerminal(w http.ResponseWriter, r *http.Request) {
 		ConnectionID string        `json:"connectionId"`
 		SSHHostID    string        `json:"sshHostId"`
 		SSH          *db.SSHConfig `json:"ssh"`
+		Local        bool          `json:"local"`
+		Shell        string        `json:"shell"`
 		Encoding     string        `json:"encoding"`
 		terminalDimensions
 	}
 	if !decodeJSONBody(w, r, maxTerminalOpenBody, &req) {
+		return
+	}
+	if req.Local {
+		writeError(w, http.StatusForbidden, "local_terminal_disabled", "Web 版默认禁用本机终端，请使用 SSH 远程连接")
 		return
 	}
 	sourceCount := 0

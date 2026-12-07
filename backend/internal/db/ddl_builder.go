@@ -410,13 +410,13 @@ func buildRenameColumnStmt(d Dialect, database, schema, table, oldCol, newCol st
 
 func buildModifyColumnStmts(d Dialect, tableRef string, oc, tc ColumnDef, colType string) ([]string, []string, error) {
 	switch d.Engine() {
-	case EngineMySQL:
+	case EngineMySQL, EngineMariaDB, EngineDoris, EngineStarRocks:
 		spec, err := formatColumnSpec(d, tc, colType, false)
 		if err != nil {
 			return nil, nil, err
 		}
 		return []string{fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s", tableRef, spec)}, nil, nil
-	case EnginePostgres:
+	case EnginePostgres, EngineKingbase:
 		var out []string
 		var warns []string
 		colQ := d.QuoteIdent(tc.Name)

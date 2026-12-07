@@ -115,6 +115,64 @@ func (s *Server) handleTableAction(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.QueryTimeout)
 	defer cancel()
 
+	if cfg, err := s.store.Get(req.ConnectionID); err == nil && cfg.Engine.IsNonSQL() {
+		if req.Action != "drop_table" {
+			writeError(w, http.StatusBadRequest, "bad_action", "该引擎仅支持删除集合或索引 (drop_table)")
+			return
+		}
+		dbName := req.Database
+		if dbName == "" {
+			dbName = cfg.Database
+		}
+		switch cfg.Engine {
+		case db.EngineMilvus:
+			client, mErr := s.pools.AcquireMilvus(ctx, cfg)
+			if mErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", mErr.Error())
+				return
+			}
+			if dErr := client.DropCollection(ctx, dbName, req.Table); dErr != nil {
+				writeError(w, http.StatusBadRequest, "action_failed", dErr.Error())
+				return
+			}
+		case db.EngineMongoDB:
+			client, mErr := s.pools.AcquireMongo(ctx, cfg)
+			if mErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", mErr.Error())
+				return
+			}
+			if dErr := client.DropCollection(ctx, dbName, req.Table); dErr != nil {
+				writeError(w, http.StatusBadRequest, "action_failed", dErr.Error())
+				return
+			}
+		case db.EngineElasticsearch, db.EngineOpenSearch:
+			client, sErr := s.pools.AcquireSearch(ctx, cfg)
+			if sErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", sErr.Error())
+				return
+			}
+			if dErr := client.DropIndex(ctx, req.Table); dErr != nil {
+				writeError(w, http.StatusBadRequest, "action_failed", dErr.Error())
+				return
+			}
+		case db.EngineQdrant, db.EngineWeaviate, db.EngineTencentVectorDB:
+			client, vErr := s.pools.AcquireVector(ctx, cfg)
+			if vErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", vErr.Error())
+				return
+			}
+			if dErr := client.DropCollection(ctx, dbName, req.Table); dErr != nil {
+				writeError(w, http.StatusBadRequest, "action_failed", dErr.Error())
+				return
+			}
+		default:
+			writeError(w, http.StatusBadRequest, "bad_action", "该引擎不支持此操作")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "statement": "DROP " + req.Table})
+		return
+	}
+
 	cfg, handle, dialect, err := s.acquireDB(ctx, req.ConnectionID, req.Database)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "connect_failed", err.Error())

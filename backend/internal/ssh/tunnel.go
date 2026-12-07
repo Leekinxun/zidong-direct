@@ -62,6 +62,45 @@ type Tunnel struct {
 	wg        sync.WaitGroup
 }
 
+// DialClient establishes an authenticated SSH client connection without starting a port-forwarding tunnel.
+func DialClient(ctx context.Context, spec Spec) (*gossh.Client, error) {
+	if strings.TrimSpace(spec.Host) == "" {
+		return nil, errors.New("SSH host is required")
+	}
+	if strings.TrimSpace(spec.Username) == "" {
+		return nil, errors.New("SSH username is required")
+	}
+	if spec.Port <= 0 {
+		spec.Port = 22
+	}
+	authMethods, err := buildAuthMethods(spec)
+	if err != nil {
+		return nil, err
+	}
+	hostKeyCB, err := buildHostKeyCallback(spec)
+	if err != nil {
+		return nil, err
+	}
+	sshCfg := &gossh.ClientConfig{
+		User:            spec.Username,
+		Auth:            authMethods,
+		HostKeyCallback: hostKeyCB,
+		Timeout:         12 * time.Second,
+	}
+	sshAddr := net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port))
+	dialer := &net.Dialer{Timeout: 12 * time.Second}
+	rawConn, err := dialer.DialContext(ctx, "tcp", sshAddr)
+	if err != nil {
+		return nil, fmt.Errorf("dial SSH server %s: %w", sshAddr, err)
+	}
+	sshConn, chans, reqs, err := gossh.NewClientConn(rawConn, sshAddr, sshCfg)
+	if err != nil {
+		_ = rawConn.Close()
+		return nil, fmt.Errorf("SSH handshake with %s: %w", sshAddr, err)
+	}
+	return gossh.NewClient(sshConn, chans, reqs), nil
+}
+
 func OpenTunnel(ctx context.Context, spec Spec) (*Tunnel, error) {
 	if strings.TrimSpace(spec.Host) == "" {
 		return nil, errors.New("SSH host is required")

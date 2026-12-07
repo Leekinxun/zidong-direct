@@ -211,6 +211,14 @@ func (t *Terminal) enqueue(command terminalCommand) error {
 	}
 }
 
+func (t *Terminal) OutputReader() io.Reader {
+	return t.Output
+}
+
+func (t *Terminal) SSHClient() *gossh.Client {
+	return t.client
+}
+
 func (t *Terminal) Close() {
 	t.closeOnce.Do(func() {
 		close(t.done)

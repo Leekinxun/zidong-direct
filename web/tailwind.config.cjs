@@ -120,6 +120,9 @@ module.exports = {
           500: 'rgb(var(--indigo-500) / <alpha-value>)',
           400: 'rgb(var(--indigo-400) / <alpha-value>)',
           300: 'rgb(var(--indigo-300) / <alpha-value>)',
+          200: 'rgb(var(--indigo-200) / <alpha-value>)',
+          100: 'rgb(var(--indigo-100) / <alpha-value>)',
+          50: 'rgb(var(--indigo-50) / <alpha-value>)',
         },
         rose: {
           50: 'rgb(var(--rose-50) / <alpha-value>)',

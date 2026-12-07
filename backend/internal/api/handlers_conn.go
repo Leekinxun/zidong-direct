@@ -115,8 +115,10 @@ func validateConnectionInput(in db.ConnectionInput) error {
 	if strings.TrimSpace(in.Name) == "" {
 		return fmt.Errorf("连接名称不能为空")
 	}
-	if _, err := db.GetDialect(in.Engine); err != nil {
-		return err
+	if !in.Engine.IsNonSQL() {
+		if _, err := db.GetDialect(in.Engine); err != nil {
+			return err
+		}
 	}
 	if in.Engine == db.EngineSQLite {
 		if strings.TrimSpace(in.SQLitePath) == "" {

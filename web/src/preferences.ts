@@ -24,6 +24,8 @@ declare global {
       onThemeChanged(callback: (theme: Theme) => void): () => void;
       setSidebarWidth(width: number): Promise<void>;
       setSqlHistory(history: SqlHistoryItem[]): Promise<void>;
+      setFontSize?(preference: FontSizePreference, size: number): Promise<void>;
+      selectPrivateKeyFile?(): Promise<{ path: string; filename: string; content: string } | null>;
     };
   }
 }
@@ -82,6 +84,22 @@ export const readDatabaseFontSize = () => fontSizes.databaseFontSize;
 export const readTerminalFontSize = () => fontSizes.terminalFontSize;
 export const adjustDatabaseFontSize = (step: number) => adjustFontSize('databaseFontSize', step);
 export const adjustTerminalFontSize = (step: number) => adjustFontSize('terminalFontSize', step);
+
+export function setFontSizeDirect(preference: FontSizePreference, targetSize: number) {
+  const size = Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, targetSize));
+  if (size === fontSizes[preference]) return;
+  fontSizes[preference] = size;
+  if (isDesktop) {
+    window.zidongDesktop?.setFontSize?.(preference, size).catch(() => console.warn('无法保存桌面字体大小'));
+  } else {
+    try {
+      localStorage.setItem(`zd_${preference}`, String(size));
+    } catch {
+      // localStorage is optional.
+    }
+  }
+  fontSizeListeners.forEach((listener) => listener());
+}
 
 export async function loadDesktopPreferences(): Promise<void> {
   try {

@@ -13,7 +13,7 @@ func ReadDatabaseDetails(ctx context.Context, conn *sql.DB, engine EngineType, d
 	var query string
 	args := []any{database}
 	switch engine {
-	case EnginePostgres:
+	case EnginePostgres, EngineKingbase:
 		query = `SELECT pg_catalog.shobj_description(oid, 'pg_database')
 FROM pg_catalog.pg_database WHERE datname = $1`
 	case EngineSQLServer:
@@ -21,7 +21,7 @@ FROM pg_catalog.pg_database WHERE datname = $1`
 		query = `SELECT CONVERT(nvarchar(4000), value) FROM sys.extended_properties
 WHERE class = 0 AND major_id = 0 AND minor_id = 0 AND name = N'MS_Description'`
 		args = nil
-	case EngineMySQL:
+	case EngineMySQL, EngineMariaDB:
 		// MariaDB exposes SCHEMA_COMMENT. Checking the column first lets the
 		// same connection type represent MySQL and older MariaDB releases.
 		var available int
@@ -48,11 +48,11 @@ func ReadTableComment(ctx context.Context, conn *sql.DB, engine EngineType, tabl
 	var query string
 	args := []any{table.Schema, table.Table}
 	switch engine {
-	case EngineMySQL:
+	case EngineMySQL, EngineMariaDB, EngineDoris, EngineStarRocks:
 		query = `SELECT CASE WHEN TABLE_TYPE = 'VIEW' THEN NULL ELSE TABLE_COMMENT END
 FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`
 		args[0] = table.Database
-	case EnginePostgres:
+	case EnginePostgres, EngineKingbase:
 		query = `SELECT pg_catalog.obj_description(c.oid, 'pg_class')
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND c.relname = $2`
@@ -85,12 +85,12 @@ func BuildTableCommentStatement(d Dialect, database, schema, table, objectType, 
 	escaped := strings.ReplaceAll(comment, "'", "''")
 	tableRef := QualifiedTable(d, database, schema, table)
 	switch d.Engine() {
-	case EngineMySQL:
+	case EngineMySQL, EngineMariaDB, EngineDoris, EngineStarRocks:
 		if strings.EqualFold(objectType, "VIEW") {
 			return ""
 		}
 		return fmt.Sprintf("ALTER TABLE %s COMMENT = '%s'", tableRef, escaped)
-	case EnginePostgres:
+	case EnginePostgres, EngineKingbase:
 		kind := "TABLE"
 		if strings.EqualFold(objectType, "VIEW") {
 			kind = "VIEW"
@@ -123,11 +123,11 @@ func BuildTableCommentStatement(d Dialect, database, schema, table, objectType, 
 func UpdateDatabaseComment(ctx context.Context, conn *sql.DB, d Dialect, database, comment string) error {
 	escaped := strings.ReplaceAll(comment, "'", "''")
 	switch d.Engine() {
-	case EnginePostgres:
+	case EnginePostgres, EngineKingbase:
 		stmt := fmt.Sprintf("COMMENT ON DATABASE %s IS '%s'", d.QuoteIdent(database), escaped)
 		_, err := conn.ExecContext(ctx, stmt)
 		return err
-	case EngineMySQL:
+	case EngineMySQL, EngineMariaDB:
 		stmt := fmt.Sprintf("ALTER DATABASE %s COMMENT = '%s'", d.QuoteIdent(database), escaped)
 		_, err := conn.ExecContext(ctx, stmt)
 		return err

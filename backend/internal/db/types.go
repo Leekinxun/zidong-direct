@@ -5,13 +5,47 @@ import "time"
 type EngineType string
 
 const (
-	EngineMySQL     EngineType = "mysql"
-	EnginePostgres  EngineType = "postgres"
-	EngineSQLite    EngineType = "sqlite"
-	EngineSQLServer EngineType = "sqlserver"
-	EngineOracle    EngineType = "oracle"
-	EngineDameng    EngineType = "dameng"
+	EngineMySQL           EngineType = "mysql"
+	EngineMariaDB         EngineType = "mariadb"
+	EnginePostgres        EngineType = "postgres"
+	EngineKingbase        EngineType = "kingbase"
+	EngineSQLite          EngineType = "sqlite"
+	EngineSQLServer       EngineType = "sqlserver"
+	EngineOracle          EngineType = "oracle"
+	EngineDameng          EngineType = "dameng"
+	EngineDoris           EngineType = "doris"
+	EngineStarRocks       EngineType = "starrocks"
+	EngineClickHouse      EngineType = "clickhouse"
+	EngineTDengine        EngineType = "tdengine"
+	EngineMilvus          EngineType = "milvus"
+	EngineRedis           EngineType = "redis"
+	EngineMongoDB         EngineType = "mongodb"
+	EngineQdrant          EngineType = "qdrant"
+	EngineElasticsearch   EngineType = "elasticsearch"
+	EngineOpenSearch      EngineType = "opensearch"
+	EngineWeaviate        EngineType = "weaviate"
+	EngineTencentVectorDB EngineType = "tencent_vectordb"
 )
+
+func (e EngineType) IsMySQLLike() bool {
+	return e == EngineMySQL || e == EngineMariaDB || e == EngineDoris || e == EngineStarRocks
+}
+
+func (e EngineType) IsPostgresLike() bool {
+	return e == EnginePostgres || e == EngineKingbase
+}
+
+func (e EngineType) IsSearchEngine() bool {
+	return e == EngineElasticsearch || e == EngineOpenSearch
+}
+
+func (e EngineType) IsUnifiedVectorEngine() bool {
+	return e == EngineQdrant || e == EngineWeaviate || e == EngineTencentVectorDB
+}
+
+func (e EngineType) IsNonSQL() bool {
+	return e == EngineMilvus || e == EngineRedis || e == EngineMongoDB || e.IsSearchEngine() || e.IsUnifiedVectorEngine()
+}
 
 type SSHConfig struct {
 	Enabled               bool   `json:"enabled"`

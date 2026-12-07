@@ -30,12 +30,26 @@ interface Props {
 }
 
 const ENGINE_NAMES: Record<EngineType, string> = {
-  mysql: 'MySQL / MariaDB',
+  mysql: 'MySQL',
+  mariadb: 'MariaDB',
   postgres: 'PostgreSQL',
+  kingbase: 'Kingbase (人大金仓)',
   sqlite: 'SQLite 3',
   sqlserver: 'Microsoft SQL Server',
   oracle: 'Oracle Database',
   dameng: '达梦数据库 (DM8)',
+  doris: 'Apache Doris',
+  starrocks: 'StarRocks',
+  clickhouse: 'ClickHouse (HTTP)',
+  tdengine: 'TDengine (REST)',
+  milvus: 'Milvus 向量数据库 (REST v2)',
+  redis: 'Redis',
+  mongodb: 'MongoDB',
+  qdrant: 'Qdrant 向量数据库',
+  elasticsearch: 'Elasticsearch',
+  opensearch: 'OpenSearch',
+  weaviate: 'Weaviate 向量数据库',
+  tencent_vectordb: 'Tencent VectorDB (腾讯云向量库)',
 };
 
 export const RightInfoPane: React.FC<Props> = ({

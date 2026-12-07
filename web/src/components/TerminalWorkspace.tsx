@@ -6,17 +6,22 @@ import {
   Clipboard,
   ClipboardPaste,
   Columns2,
+  Container,
   Copy,
   CopyPlus,
   CornerDownLeft,
   Ellipsis,
+  FolderUp,
   Loader2,
+  Monitor,
   PowerOff,
+  ShieldAlert,
   ExternalLink,
   Regex,
   RotateCw,
   Rows2,
   Search,
+  Sparkles,
   TerminalSquare,
   Trash2,
   X,
@@ -28,15 +33,19 @@ import '@xterm/xterm/css/xterm.css';
 import { useTheme } from '../theme';
 import { terminalTheme, terminalSearchTheme } from '../widgetThemes';
 import type { ConnectionView, SSHHostSaveInput, SSHHostView } from '../types/db';
+import { isDesktop } from '../preferences';
 import { useTerminalFontSize, useWheelFontZoom } from '../useWheelFontZoom';
+import { AgentDrawer } from './AgentDrawer';
 import { DirectSSHForm } from './DirectSSHForm';
+import { DockerDrawer } from './DockerDrawer';
+import { SftpDrawer } from './SftpDrawer';
 import { TerminalSession, type TerminalEncoding, type TerminalSSHSettings, type TerminalTarget } from './TerminalSession';
 
 interface Props {
   active: boolean;
   connections: ConnectionView[];
   sshHosts: SSHHostView[];
-  initialSource?: 'direct' | 'saved';
+  initialSource?: 'direct' | 'saved' | 'local';
   initialConnectionId?: string;
   initialHostId?: string;
   initialSettings?: TerminalSSHSettings;
@@ -48,6 +57,7 @@ interface Props {
   onBrowserProxy?: (target: TerminalTarget) => void;
   onSplit?: (direction: 'columns' | 'rows', target?: TerminalTarget, encoding?: TerminalEncoding) => void;
   onClosePane?: () => void;
+  onOpenAISettings?: () => void;
 }
 
 interface ContextMenuState {
@@ -124,6 +134,7 @@ export function TerminalWorkspace({
   onBrowserProxy,
   onSplit,
   onClosePane,
+  onOpenAISettings,
 }: Props) {
   const saved = useMemo(() => ({
     hosts: sshHosts.map((host) => savedOption(`host:${host.id}`, host.name, host, { sshHostId: host.id })),
@@ -133,7 +144,15 @@ export function TerminalWorkspace({
   }), [connections, sshHosts]);
   const initialSavedKey = initialHostId ? `host:${initialHostId}` : initialConnectionId ? `connection:${initialConnectionId}` : '';
   const [savedKey, setSavedKey] = useState(initialSavedKey);
-  const [source, setSource] = useState(initialSource ?? (initialHostId ? 'saved' : 'direct'));
+  const [source, setSource] = useState<'direct' | 'saved' | 'local'>(initialSource ?? (initialHostId ? 'saved' : 'direct'));
+  const [localShell, setLocalShell] = useState<'cmd' | 'powershell'>('cmd');
+  const [sftpOpen, setSftpOpen] = useState(false);
+  const [sftpWidth, setSftpWidth] = useState(340);
+  const [dockerOpen, setDockerOpen] = useState(false);
+  const [dockerWidth, setDockerWidth] = useState(500);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiWidth, setAiWidth] = useState(440);
+  const [aiPromptTrigger, setAiPromptTrigger] = useState<{ id: number; text: string } | null>(null);
   const [status, setStatus] = useState<'idle' | 'connecting' | 'connected'>('idle');
   const [destination, setDestination] = useState<{ label: string; unverified: boolean } | null>(null);
   const [notice, setNotice] = useState('');
@@ -478,6 +497,15 @@ export function TerminalWorkspace({
 
   useEffect(() => {
     if (!autoConnect || autoConnectHandled.current) return;
+    if (source === 'local') {
+      const frame = window.requestAnimationFrame(() => {
+        if (!autoConnectHandled.current) {
+          const label = localShell === 'powershell' ? '本机终端 (PowerShell)' : '本机终端 (CMD)';
+          connect({ local: true, shell: localShell }, label, false);
+        }
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
     if (source === 'saved' && selected && selected.key === initialSavedKey) {
       const frame = window.requestAnimationFrame(() => {
         if (!autoConnectHandled.current) connect(selected.target, selected.label, selected.unverified);
@@ -496,7 +524,7 @@ export function TerminalWorkspace({
       });
       return () => window.cancelAnimationFrame(frame);
     }
-  }, [autoConnect, connect, initialSavedKey, initialSettings, selected, source]);
+  }, [autoConnect, connect, initialSavedKey, initialSettings, localShell, selected, source]);
 
   const finishPaste = (accepted: boolean) => {
     const terminal = terminalRef.current;
@@ -505,11 +533,16 @@ export function TerminalWorkspace({
     if (activeRef.current) terminal?.focus();
   };
 
+  const isLocalSession = destination?.label.includes('本机终端') ?? false;
   const directFormVisible = source === 'direct' && status === 'idle' && !showLastOutput;
   const currentOrSelectedTarget = status !== 'idle' ? lastTargetRef.current : source === 'saved' && selected ? {
     target: selected.target,
     label: selected.label,
     unverified: selected.unverified,
+  } : source === 'local' ? {
+    target: { local: true as const, shell: localShell },
+    label: localShell === 'powershell' ? '本机终端 (PowerShell)' : '本机终端 (CMD)',
+    unverified: false,
   } : directFormVisible ? null : lastTargetRef.current;
 
   const hasTarget = Boolean(currentOrSelectedTarget);
@@ -738,76 +771,207 @@ export function TerminalWorkspace({
     : destination?.unverified;
 
   return (
-    <section ref={paneRef} aria-label="SSH 终端" className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-surface-base">
+    <section ref={paneRef} aria-label="终端" className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-surface-base">
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-interaction/[0.08] bg-surface-panel px-3 py-2 text-xs">
-        <select
-          aria-label="SSH 连接方式"
-          value={source}
-          disabled={status !== 'idle'}
-          onChange={(event) => {
-            autoConnectHandled.current = true;
-            setSource(event.target.value === 'saved' ? 'saved' : 'direct');
-            setNotice('');
-            setConnectionError('');
-            setShowLastOutput(false);
-          }}
-            className="max-w-full rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-slate-100"
-        >
-          <option value="direct">直接连接服务器</option>
-          <option value="saved" disabled={!selected}>使用已保存的 SSH 设置</option>
-        </select>
-        {status === 'idle' && source === 'saved' && (
+        {status === 'idle' ? (
           <>
             <select
-              aria-label="已保存的 SSH 连接"
-              value={selected?.key ?? ''}
-              disabled={!selected}
+              aria-label="终端连接方式"
+              value={source}
               onChange={(event) => {
                 autoConnectHandled.current = true;
-                setSavedKey(event.target.value);
+                setSource(event.target.value as 'direct' | 'saved' | 'local');
+                setNotice('');
+                setConnectionError('');
+                setShowLastOutput(false);
               }}
-              className="max-w-sm rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-slate-100"
+              className="max-w-full rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-slate-100"
             >
-              {!selected && <option value="">暂无已保存的 SSH 设置</option>}
-              {saved.hosts.length > 0 && (
-                <optgroup label="SSH 主机">
-                  {saved.hosts.map((item) => <option key={item.key} value={item.key}>{item.name} · {item.label}</option>)}
-                </optgroup>
-              )}
-              {saved.tunnels.length > 0 && (
-                <optgroup label="数据库 SSH 隧道">
-                  {saved.tunnels.map((item) => <option key={item.key} value={item.key}>{item.name} · {item.label}</option>)}
-                </optgroup>
-              )}
+              <option value="direct">直接连接服务器</option>
+              <option value="saved" disabled={!selected}>已保存主机</option>
+              {isDesktop && <option value="local">本机终端 (CMD / PowerShell)</option>}
             </select>
-            <button
-              type="button"
-              disabled={!selected}
-              onClick={() => {
-                if (selected) connect(selected.target, selected.label, selected.unverified);
-              }}
-              className="rounded bg-indigo-600 px-3 py-1.5 font-medium text-on-accent hover:bg-indigo-500 disabled:opacity-50"
-            >
-              连接
-            </button>
+            {isDesktop && source === 'local' && (
+              <>
+                <select
+                  aria-label="本机 Shell"
+                  value={localShell}
+                  onChange={(e) => setLocalShell(e.target.value as 'cmd' | 'powershell')}
+                  className="max-w-xs rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-slate-100"
+                >
+                  <option value="cmd">Windows CMD (默认)</option>
+                  <option value="powershell">PowerShell</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const label = localShell === 'powershell' ? '本机终端 (PowerShell)' : '本机终端 (CMD)';
+                    connect({ local: true, shell: localShell }, label, false);
+                  }}
+                  className="flex items-center gap-1 rounded bg-indigo-600 px-3 py-1.5 font-medium text-on-accent hover:bg-indigo-500"
+                >
+                  <Monitor className="h-3.5 w-3.5" />
+                  <span>打开终端</span>
+                </button>
+              </>
+            )}
+            {source === 'saved' && (
+              <>
+                <select
+                  aria-label="已保存的 SSH 连接"
+                  value={selected?.key ?? ''}
+                  disabled={!selected}
+                  onChange={(event) => {
+                    autoConnectHandled.current = true;
+                    setSavedKey(event.target.value);
+                  }}
+                  className="max-w-sm rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-slate-100"
+                >
+                  {!selected && <option value="">暂无已保存的 SSH 设置</option>}
+                  {saved.hosts.length > 0 && (
+                    <optgroup label="SSH 主机">
+                      {saved.hosts.map((item) => <option key={item.key} value={item.key}>{item.name} · {item.label}</option>)}
+                    </optgroup>
+                  )}
+                  {saved.tunnels.length > 0 && (
+                    <optgroup label="数据库 SSH 隧道">
+                      {saved.tunnels.map((item) => <option key={item.key} value={item.key}>{item.name} · {item.label}</option>)}
+                    </optgroup>
+                  )}
+                </select>
+                <button
+                  type="button"
+                  disabled={!selected}
+                  onClick={() => {
+                    if (selected) connect(selected.target, selected.label, selected.unverified);
+                  }}
+                  className="rounded bg-indigo-600 px-3 py-1.5 font-medium text-on-accent hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  连接
+                </button>
+                {showVerificationWarning && (
+                  <div className="relative group flex items-center">
+                    <ShieldAlert className="h-4 w-4 text-amber-400 cursor-help" />
+                    <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-50 hidden group-hover:flex items-center px-2 py-0.5 text-[11px] font-medium text-amber-200 bg-slate-900/95 border border-amber-500/30 rounded shadow-xl backdrop-blur whitespace-nowrap animate-in fade-in zoom-in-95 duration-100">
+                      此连接跳过主机指纹验证
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+            {source === 'direct' && showLastOutput && (
+              <button type="button" onClick={() => setShowLastOutput(false)} className="rounded bg-slate-700 px-3 py-1.5 font-medium text-strong hover:bg-slate-600">
+                返回连接设置
+              </button>
+            )}
           </>
+        ) : (
+          <div className="flex items-center gap-2">
+            {/* 目标主机与状态徽章 */}
+            <div className="flex items-center gap-1.5 rounded bg-slate-800/90 border border-slate-700/70 px-2.5 py-1 text-slate-200">
+              <span
+                className={`inline-block h-2 w-2 rounded-full ${
+                  status === 'connected'
+                    ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.6)]'
+                    : 'bg-indigo-400 animate-pulse'
+                }`}
+              />
+              <span className="max-w-[260px] truncate font-medium text-slate-200" title={destination?.label}>
+                {destination?.label || '终端会话'}
+              </span>
+              {showVerificationWarning && (
+                <div className="relative group flex items-center ml-1">
+                  <ShieldAlert className="h-3.5 w-3.5 text-amber-400 cursor-help" />
+                  <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-50 hidden group-hover:flex items-center px-2 py-0.5 text-[11px] font-medium text-amber-200 bg-slate-900/95 border border-amber-500/30 rounded shadow-xl backdrop-blur whitespace-nowrap animate-in fade-in zoom-in-95 duration-100">
+                    此连接跳过主机指纹验证
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 断开/取消连接 图标按钮 */}
+            <div className="relative group flex items-center">
+              <button
+                type="button"
+                onClick={disconnect}
+                aria-label={status === 'connecting' ? '取消连接' : '断开连接'}
+                title={status === 'connecting' ? '取消连接' : '断开连接'}
+                className="flex h-7 w-7 items-center justify-center rounded text-slate-400 transition-colors hover:bg-rose-500/20 hover:text-rose-400"
+              >
+                <PowerOff className="h-4 w-4" />
+              </button>
+              <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-50 hidden group-hover:flex items-center px-2 py-0.5 text-[11px] font-medium text-rose-200 bg-slate-900/95 border border-rose-500/30 rounded shadow-xl backdrop-blur whitespace-nowrap animate-in fade-in zoom-in-95 duration-100">
+                {status === 'connecting' ? '取消连接' : '断开连接'}
+              </div>
+            </div>
+
+            {status === 'connecting' && <Loader2 aria-label="正在连接" className="h-4 w-4 animate-spin text-indigo-400" />}
+          </div>
         )}
-        {status !== 'idle' && (
-          <button type="button" onClick={disconnect} className="rounded bg-slate-700 px-3 py-1.5 font-medium text-strong hover:bg-slate-600">
-            {status === 'connecting' ? '取消' : '断开'}
-          </button>
-        )}
-        {status === 'idle' && source === 'direct' && showLastOutput && (
-          <button type="button" onClick={() => setShowLastOutput(false)} className="rounded bg-slate-700 px-3 py-1.5 font-medium text-strong hover:bg-slate-600">
-            返回连接设置
-          </button>
-        )}
-        {status !== 'idle' && <span className="max-w-xs truncate text-slate-300" title={destination?.label}>{destination?.label}</span>}
-        {status === 'connecting' && <Loader2 aria-label="正在连接" className="h-4 w-4 animate-spin text-indigo-300" />}
-        {showVerificationWarning && (
-          <span className="text-amber-300">此连接跳过主机指纹验证</span>
-        )}
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex items-center gap-1.5">
+          {status === 'connected' && !isLocalSession && (
+            <div className="flex items-center gap-1 border-r border-slate-700/60 pr-1.5 mr-0.5">
+              {/* 文件上传 (SFTP) 图标按钮 */}
+              <div className="relative group flex items-center">
+                <button
+                  type="button"
+                  aria-label="文件上传"
+                  title="文件上传"
+                  onClick={() => setSftpOpen((open) => !open)}
+                  className={`flex h-7 w-7 items-center justify-center rounded transition-all ${
+                    sftpOpen
+                      ? 'bg-indigo-600 text-white shadow-sm ring-1 ring-indigo-400'
+                      : 'text-slate-400 hover:bg-slate-700/70 hover:text-slate-100'
+                  }`}
+                >
+                  <FolderUp className="h-4 w-4" />
+                </button>
+                <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-50 hidden group-hover:flex items-center px-2 py-0.5 text-[11px] font-medium text-slate-100 bg-slate-900/95 border border-slate-700 rounded shadow-xl backdrop-blur whitespace-nowrap animate-in fade-in zoom-in-95 duration-100">
+                  文件上传
+                </div>
+              </div>
+
+              {/* Docker 容器管理图标按钮 */}
+              <div className="relative group flex items-center">
+                <button
+                  type="button"
+                  aria-label="docker"
+                  title="docker"
+                  onClick={() => setDockerOpen((open) => !open)}
+                  className={`flex h-7 w-7 items-center justify-center rounded transition-all ${
+                    dockerOpen
+                      ? 'bg-indigo-600 text-white shadow-sm ring-1 ring-indigo-400'
+                      : 'text-slate-400 hover:bg-slate-700/70 hover:text-slate-100'
+                  }`}
+                >
+                  <Container className="h-4 w-4" />
+                </button>
+                <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-50 hidden group-hover:flex items-center px-2 py-0.5 text-[11px] font-medium text-slate-100 bg-slate-900/95 border border-slate-700 rounded shadow-xl backdrop-blur whitespace-nowrap animate-in fade-in zoom-in-95 duration-100">
+                  docker
+                </div>
+              </div>
+
+              {/* AI 运维助手图标按钮 */}
+              <div className="relative group flex items-center">
+                <button
+                  type="button"
+                  aria-label="AI 运维助手"
+                  title="AI 运维助手"
+                  onClick={() => setAiOpen((open) => !open)}
+                  className={`flex h-7 w-7 items-center justify-center rounded transition-all ${
+                    aiOpen
+                      ? 'bg-indigo-600 text-white shadow-sm ring-1 ring-indigo-400'
+                      : 'text-indigo-300 hover:bg-indigo-500/20 hover:text-indigo-400'
+                  }`}
+                >
+                  <Sparkles className="h-4 w-4" />
+                </button>
+                <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-50 hidden group-hover:flex items-center px-2 py-0.5 text-[11px] font-medium text-indigo-300 bg-slate-900/95 border border-indigo-500/40 rounded shadow-xl backdrop-blur whitespace-nowrap animate-in fade-in zoom-in-95 duration-100">
+                  AI 运维助手
+                </div>
+              </div>
+            </div>
+          )}
           <select
             aria-label="终端编码"
             title={status === 'idle' ? '终端编码' : '断开连接后可更换编码'}
@@ -873,18 +1037,19 @@ export function TerminalWorkspace({
           {connectionError}
         </p>
       )}
-      <DirectSSHForm
-        visible={directFormVisible}
-        initialSettings={initialSettings}
-        onSaveHost={onSaveHost}
-        onConnect={(ssh) => connect(
-          { ssh },
-          `${ssh.username}@${ssh.host}:${ssh.port || 22}`,
-          ssh.insecureIgnoreHostKey && !ssh.hostKeyFingerprint,
-        )}
-      />
-      <div className={directFormVisible ? 'hidden' : 'relative min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-terminal p-3'}>
-        <div ref={viewport} className="h-full w-full" aria-label="终端输入与输出" />
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <DirectSSHForm
+          visible={directFormVisible}
+          initialSettings={initialSettings}
+          onSaveHost={onSaveHost}
+          onConnect={(ssh) => connect(
+            { ssh },
+            `${ssh.username}@${ssh.host}:${ssh.port || 22}`,
+            ssh.insecureIgnoreHostKey && !ssh.hostKeyFingerprint,
+          )}
+        />
+        <div className={directFormVisible ? 'hidden' : 'relative min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-terminal p-3'}>
+          <div ref={viewport} className="h-full w-full" aria-label="终端输入与输出" />
         {searchOpen && (
           <div className="absolute inset-x-2 top-2 z-20 ml-auto flex max-w-sm flex-wrap items-center gap-1.5 rounded-xl border border-interaction/[0.12] bg-surface-popup/95 px-3 py-1.5 text-xs text-slate-200 shadow-2xl backdrop-blur-2xl">
             <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
@@ -958,6 +1123,64 @@ export function TerminalWorkspace({
           </div>
         )}
       </div>
+      <SftpDrawer
+        visible={sftpOpen && status === 'connected' && !isLocalSession}
+        sessionId={sessionRef.current?.getSessionId() || ''}
+        connectionLabel={destination?.label || 'SSH 远程'}
+        width={sftpWidth}
+        onWidthChange={setSftpWidth}
+        onClose={() => setSftpOpen(false)}
+      />
+      <DockerDrawer
+        visible={dockerOpen && status === 'connected' && !isLocalSession}
+        sessionId={sessionRef.current?.getSessionId() || ''}
+        width={dockerWidth}
+        onWidthChange={setDockerWidth}
+        onClose={() => setDockerOpen(false)}
+        onExecContainer={(cid) => {
+          if (sessionRef.current) {
+            sessionRef.current.send(encoder.encode(`docker exec -it ${cid} /bin/bash || docker exec -it ${cid} /bin/sh\n`));
+          }
+        }}
+      />
+      <AgentDrawer
+        profile="terminal"
+        visible={aiOpen && status === 'connected' && !isLocalSession}
+        width={aiWidth}
+        onWidthChange={setAiWidth}
+        onClose={() => setAiOpen(false)}
+        contextBadge={destination?.label ? `SSH: ${destination.label}` : 'SSH 远程会话'}
+        getContext={() => {
+          let terminalBuffer = '';
+          const term = terminalRef.current;
+          if (term) {
+            const buf = term.buffer.active;
+            const end = buf.length;
+            const start = Math.max(0, end - 100);
+            const lines: string[] = [];
+            for (let i = start; i < end; i++) {
+              const line = buf.getLine(i);
+              if (line) {
+                lines.push(line.translateToString(true));
+              }
+            }
+            terminalBuffer = lines.join('\n').trim();
+          }
+          return {
+            terminalSessionId: sessionRef.current?.getSessionId() || '',
+            terminalBuffer,
+            hostLabel: destination?.label || '',
+          };
+        }}
+        onSendToTerminal={(cmd) => {
+          if (sessionRef.current) {
+            sessionRef.current.send(encoder.encode(cmd.endsWith('\n') ? cmd : `${cmd}\n`));
+          }
+        }}
+        onOpenAISettings={onOpenAISettings}
+        externalPrompt={aiPromptTrigger}
+      />
+    </div>
       {pendingPaste !== null && (
         <div role="alert" className="flex flex-wrap items-center gap-2 border-t border-amber-700/60 bg-amber-950/50 px-4 py-2 text-xs text-amber-100">
           <span className="flex-1">剪贴板内容含换行或控制字符，粘贴可能执行多条命令。</span>
@@ -1076,6 +1299,30 @@ export function TerminalWorkspace({
               {isMac ? '⌘+F' : 'Ctrl+F'}
             </span>
           </button>
+          {status === 'connected' && !isLocalSession && (
+            <button
+              type="button"
+              disabled={!contextMenu.hasSelection}
+              onClick={() => {
+                const snippet = contextMenu.selectedText.trim();
+                setContextMenu(null);
+                if (!snippet) return;
+                setAiOpen(true);
+                setAiPromptTrigger({
+                  id: Date.now(),
+                  text: `请帮我分析以下终端选中的内容，给出原因和排查建议：\n\`\`\`\n${snippet.slice(0, 3000)}\n\`\`\``,
+                });
+              }}
+              className={`group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                !contextMenu.hasSelection
+                  ? 'cursor-not-allowed text-slate-500 opacity-40'
+                  : 'cursor-pointer text-indigo-300 hover:bg-accent hover:text-on-accent'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+              <span className="flex-1 truncate">问 AI 诊断选中内容</span>
+            </button>
+          )}
           <div className="my-1 border-t border-interaction/[0.08]" />
           <button
             type="button"

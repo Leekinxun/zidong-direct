@@ -1,7 +1,9 @@
 import { useId, useState, type FormEvent, type MouseEvent } from 'react';
+import { Loader2 } from 'lucide-react';
 import type { SSHHostSaveInput, SSHHostView } from '../types/db';
 import { PasswordField } from './PasswordField';
-import type { TerminalSSHSettings } from './TerminalSession';
+import { PrivateKeyField } from './PrivateKeyField';
+import { testTerminalConnection, type TerminalSSHSettings } from './TerminalSession';
 
 interface Props {
   visible: boolean;
@@ -15,9 +17,13 @@ const field = 'mt-1 w-full rounded border border-slate-700 bg-slate-800 px-3 py-
 export function DirectSSHForm({ visible, initialSettings, onConnect, onSaveHost }: Props) {
   const [authType, setAuthType] = useState(initialSettings?.authType ?? 'password');
   const [password, setPassword] = useState(initialSettings?.password ?? '');
+  const [privateKey, setPrivateKey] = useState(initialSettings?.privateKey ?? '');
+  const [keyPath, setKeyPath] = useState('');
   const [passphrase, setPassphrase] = useState(initialSettings?.passphrase ?? '');
   const [skipVerification, setSkipVerification] = useState(initialSettings?.insecureIgnoreHostKey ?? false);
   const [missingFingerprint, setMissingFingerprint] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveResult, setSaveResult] = useState<{ ok: boolean; message: string } | null>(null);
   const fingerprintErrorId = useId();
@@ -30,24 +36,56 @@ export function DirectSSHForm({ visible, initialSettings, onConnect, onSaveHost 
       username: text('username').trim(),
       authType,
       password: authType === 'password' ? password : undefined,
-      privateKey: authType === 'privateKey' ? text('privateKey') : undefined,
+      privateKey: authType === 'privateKey' ? (privateKey || text('privateKey')) : undefined,
       passphrase: authType === 'privateKey' ? passphrase : undefined,
       hostKeyFingerprint: text('hostKeyFingerprint').trim(),
       insecureIgnoreHostKey: skipVerification,
     };
   }
 
+  async function testConnection(event: MouseEvent<HTMLButtonElement>) {
+    const form = event.currentTarget.form;
+    if (testing || !form?.reportValidity()) return;
+    if (authType === 'privateKey' && !privateKey.trim()) {
+      setTestResult({ ok: false, message: '请选择或输入 SSH 私钥' });
+      return;
+    }
+    const fields = new FormData(form);
+    const settings = readSettings(fields);
+    setTesting(true);
+    setTestResult(null);
+    setSaveResult(null);
+    try {
+      const latencyMs = await testTerminalConnection({ ssh: settings });
+      setTestResult({ ok: true, message: `SSH 连接测试成功！延迟 ${latencyMs} ms` });
+    } catch (error) {
+      setTestResult({ ok: false, message: error instanceof Error ? error.message : 'SSH 连接测试失败' });
+    } finally {
+      setTesting(false);
+    }
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!saving) onConnect(readSettings(new FormData(event.currentTarget)));
+    if (saving || testing) return;
+    if (authType === 'privateKey' && !privateKey.trim()) {
+      setSaveResult({ ok: false, message: '请选择或输入 SSH 私钥' });
+      return;
+    }
+    onConnect(readSettings(new FormData(event.currentTarget)));
   }
 
   async function saveHost(event: MouseEvent<HTMLButtonElement>) {
     const form = event.currentTarget.form;
-    if (!onSaveHost || saving || !form?.reportValidity()) return;
+    if (!onSaveHost || saving || testing || !form?.reportValidity()) return;
+    if (authType === 'privateKey' && !privateKey.trim()) {
+      setSaveResult({ ok: false, message: '请选择或输入 SSH 私钥' });
+      return;
+    }
     const fields = new FormData(form);
     setSaving(true);
     setSaveResult(null);
+    setTestResult(null);
     try {
       const name = String(fields.get('hostName') ?? '').trim();
       const host = await onSaveHost({ name: name || undefined, ssh: readSettings(fields) });
@@ -62,7 +100,10 @@ export function DirectSSHForm({ visible, initialSettings, onConnect, onSaveHost 
   return (
     <form
       onSubmit={submit}
-      onChange={() => setSaveResult(null)}
+      onChange={() => {
+        setSaveResult(null);
+        setTestResult(null);
+      }}
       onInvalid={(event) => {
         if (event.target instanceof HTMLInputElement && event.target.name === 'hostKeyFingerprint') {
           setMissingFingerprint(true);
@@ -104,13 +145,19 @@ export function DirectSSHForm({ visible, initialSettings, onConnect, onSaveHost 
         {authType === 'password' ? (
           <PasswordField label="SSH 密码" required value={password} onChange={setPassword} />
         ) : (
-          <>
-            <label className="block">
-              SSH 私钥
-              <textarea name="privateKey" defaultValue={initialSettings?.privateKey} rows={3} required spellCheck={false} className={`${field} font-mono`} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" />
-            </label>
-            <PasswordField label="私钥口令" hint="（可选）" value={passphrase} onChange={setPassphrase} />
-          </>
+          <PrivateKeyField
+            label="SSH 私钥"
+            value={privateKey}
+            keyPath={keyPath}
+            passphrase={passphrase}
+            required
+            onChange={(val, path) => {
+              setPrivateKey(val);
+              if (path) setKeyPath(path);
+            }}
+            onKeyPathChange={setKeyPath}
+            onPassphraseChange={setPassphrase}
+          />
         )}
         <label className="block">
           SSH 主机公钥指纹
@@ -138,16 +185,40 @@ export function DirectSSHForm({ visible, initialSettings, onConnect, onSaveHost 
           }} />
           未填写指纹时临时跳过主机验证
         </label>
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="submit" disabled={saving} className="rounded bg-indigo-600 px-3 py-1.5 font-medium text-on-accent hover:bg-indigo-500 disabled:opacity-50">
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            disabled={testing || saving}
+            onClick={(event) => void testConnection(event)}
+            className="apple-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
+            title="测试 SSH 连接连通性"
+          >
+            {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin text-icon-cyan" /> : null}
+            {testing ? '正在测试连接…' : '测试连接'}
+          </button>
+          <button
+            type="submit"
+            disabled={saving || testing}
+            className="rounded bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-on-accent hover:bg-indigo-500 disabled:opacity-50"
+          >
             连接
           </button>
           {onSaveHost && (
-            <button type="button" disabled={saving} onClick={(event) => void saveHost(event)} className="rounded bg-slate-700 px-3 py-1.5 font-medium text-strong hover:bg-slate-600 disabled:opacity-50">
+            <button
+              type="button"
+              disabled={saving || testing}
+              onClick={(event) => void saveHost(event)}
+              className="rounded bg-slate-700 px-3 py-1.5 text-xs font-medium text-strong hover:bg-slate-600 disabled:opacity-50"
+            >
               {saving ? '正在保存…' : '保存 SSH 主机'}
             </button>
           )}
         </div>
+        {testResult && (
+          <p role={testResult.ok ? 'status' : 'alert'} className={testResult.ok ? 'text-emerald-300' : 'text-rose-400'}>
+            {testResult.message}
+          </p>
+        )}
         {saveResult && (
           <p role={saveResult.ok ? 'status' : 'alert'} className={saveResult.ok ? 'text-emerald-300' : 'text-red-300'}>
             {saveResult.message}
