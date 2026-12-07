@@ -190,6 +190,65 @@ func (s *SSHHostStore) Create(name string, cfg db.SSHConfig) (SSHHostView, error
 	return host.view(), nil
 }
 
+func (s *SSHHostStore) Update(id string, name string, cfg db.SSHConfig) (SSHHostView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	existing, ok := s.hosts[id]
+	if !ok {
+		return SSHHostView{}, ErrSSHHostNotFound
+	}
+
+	host := persistedSSHHost{
+		ID:   id,
+		Name: name,
+		SSH: persistedSSH{
+			Enabled:               true,
+			Host:                  cfg.Host,
+			Port:                  cfg.Port,
+			Username:              cfg.Username,
+			AuthType:              cfg.AuthType,
+			HostKeyFingerprint:    cfg.HostKeyFingerprint,
+			InsecureIgnoreHostKey: cfg.InsecureIgnoreHostKey,
+		},
+	}
+
+	var err error
+	switch cfg.AuthType {
+	case "password":
+		if cfg.Password != "" {
+			host.SSH.PasswordEnc, err = s.cipher.Encrypt(cfg.Password)
+		} else {
+			host.SSH.PasswordEnc = existing.SSH.PasswordEnc
+		}
+	case "privateKey":
+		if cfg.PrivateKey != "" {
+			host.SSH.PrivateKeyEnc, err = s.cipher.Encrypt(cfg.PrivateKey)
+		} else {
+			host.SSH.PrivateKeyEnc = existing.SSH.PrivateKeyEnc
+		}
+		if err == nil {
+			if cfg.Passphrase != "" {
+				host.SSH.PassphraseEnc, err = s.cipher.Encrypt(cfg.Passphrase)
+			} else {
+				host.SSH.PassphraseEnc = existing.SSH.PassphraseEnc
+			}
+		}
+	default:
+		return SSHHostView{}, errors.New("invalid SSH authentication method")
+	}
+	if err != nil {
+		return SSHHostView{}, err
+	}
+
+	s.hosts[id] = host
+	if err := s.saveLocked(); err != nil {
+		s.hosts[id] = existing
+		return SSHHostView{}, err
+	}
+	return host.view(), nil
+}
+
 func (s *SSHHostStore) Delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

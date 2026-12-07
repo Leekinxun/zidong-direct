@@ -7,12 +7,24 @@ import type {
   DDLPreviewResponse,
   EngineCapabilities,
   FilterCondition,
+  MilvusCollectionDetail,
+  MilvusEntityResult,
+  MongoCollectionInfo,
+  MongoQueryResult,
   QueryResult,
+  RedisKeyDetail,
+  RedisScanResult,
+  RedisServerInfo,
+  RedisZSetMember,
   RowMutation,
+  SearchIndexInfo,
+  SearchQueryResponse,
   SSHHostSaveInput,
   SSHHostView,
   SQLiteFileEntry,
   TableSchema,
+  VectorCollectionInfo,
+  VectorQueryResult,
 } from '../types/db';
 
 export class ApiError extends Error {
@@ -104,6 +116,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     }),
+  updateSSHHost: (id: string, input: SSHHostSaveInput) =>
+    requestJSON<{ host: SSHHostView }>(`/api/ssh/hosts/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  getSSHHost: (id: string) =>
+    requestJSON<{ host: SSHHostView; ssh: any }>(`/api/ssh/hosts/${encodeURIComponent(id)}`),
   deleteSSHHost: (id: string) =>
     requestJSON<void>(`/api/ssh/hosts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
@@ -281,6 +300,344 @@ export const api = {
     confirmed: String(Boolean(params.confirmed)),
     sourceDigest: params.sourceDigest ?? '',
   }),
+
+  // Milvus RESTful API v2 operations
+  milvusCollectionInfo: (connId: string, database: string, collection: string) =>
+    requestJSON<{ collection: MilvusCollectionDetail }>(
+      `/api/milvus/${encodeURIComponent(connId)}/collection/info?${new URLSearchParams({ database, collection })}`,
+    ),
+  milvusLoadCollection: (connId: string, database: string, collectionName: string) =>
+    requestJSON<{ ok: boolean }>(`/api/milvus/${encodeURIComponent(connId)}/collection/load`, {
+      method: 'POST',
+      body: JSON.stringify({ database, collectionName }),
+    }),
+  milvusReleaseCollection: (connId: string, database: string, collectionName: string) =>
+    requestJSON<{ ok: boolean }>(`/api/milvus/${encodeURIComponent(connId)}/collection/release`, {
+      method: 'POST',
+      body: JSON.stringify({ database, collectionName }),
+    }),
+  milvusCreateCollection: (
+    connId: string,
+    payload: {
+      database: string;
+      collectionName: string;
+      dimension: number;
+      metricType?: string;
+      primaryFieldName?: string;
+      vectorFieldName?: string;
+      idType?: string;
+      autoID?: boolean;
+      customPayload?: Record<string, unknown>;
+    },
+  ) =>
+    requestJSON<{ ok: boolean }>(`/api/milvus/${encodeURIComponent(connId)}/collection/create`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  milvusDropCollection: (connId: string, database: string, collectionName: string) =>
+    requestJSON<{ ok: boolean }>(`/api/milvus/${encodeURIComponent(connId)}/collection/drop`, {
+      method: 'POST',
+      body: JSON.stringify({ database, collectionName }),
+    }),
+  milvusQueryEntities: (
+    connId: string,
+    payload: {
+      database: string;
+      collectionName: string;
+      filter: string;
+      outputFields?: string[];
+      partitionNames?: string[];
+      limit: number;
+      offset: number;
+    },
+  ) =>
+    requestJSON<MilvusEntityResult>(`/api/milvus/${encodeURIComponent(connId)}/entities/query`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  milvusSearchEntities: (
+    connId: string,
+    payload: {
+      database: string;
+      collectionName: string;
+      annsField?: string;
+      vector: number[];
+      limit: number;
+      offset?: number;
+      filter?: string;
+      outputFields?: string[];
+      partitionNames?: string[];
+      searchParams?: Record<string, unknown>;
+    },
+  ) =>
+    requestJSON<MilvusEntityResult>(`/api/milvus/${encodeURIComponent(connId)}/entities/search`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  milvusInsertEntities: (
+    connId: string,
+    payload: {
+      database: string;
+      collectionName: string;
+      partitionName?: string;
+      upsert?: boolean;
+      data: Array<Record<string, unknown>>;
+    },
+  ) =>
+    requestJSON<{ ok: boolean; affectedRows: number }>(`/api/milvus/${encodeURIComponent(connId)}/entities/insert`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  milvusDeleteEntities: (
+    connId: string,
+    payload: {
+      database: string;
+      collectionName: string;
+      partitionName?: string;
+      filter: string;
+    },
+  ) =>
+    requestJSON<{ ok: boolean }>(`/api/milvus/${encodeURIComponent(connId)}/entities/delete`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Redis operations
+  redisInfo: (connId: string, database: string) =>
+    requestJSON<{ info: RedisServerInfo }>(
+      `/api/redis/${encodeURIComponent(connId)}/info?${new URLSearchParams({ database })}`,
+    ),
+  redisScanKeys: (
+    connId: string,
+    payload: { database: string; pattern: string; cursor: string; count?: number },
+  ) =>
+    requestJSON<RedisScanResult>(`/api/redis/${encodeURIComponent(connId)}/keys/scan`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  redisGetKey: (connId: string, database: string, key: string) =>
+    requestJSON<{ detail: RedisKeyDetail }>(
+      `/api/redis/${encodeURIComponent(connId)}/key?${new URLSearchParams({ database, key })}`,
+    ),
+  redisSetKey: (
+    connId: string,
+    payload: {
+      database: string;
+      key: string;
+      type: string;
+      ttl: number;
+      stringValue?: string;
+      hashValue?: Record<string, string>;
+      listValue?: string[];
+      setValue?: string[];
+      zsetValue?: RedisZSetMember[];
+    },
+  ) =>
+    requestJSON<{ ok: boolean }>(`/api/redis/${encodeURIComponent(connId)}/key/set`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  redisDeleteKeys: (connId: string, database: string, keys: string[]) =>
+    requestJSON<{ ok: boolean; deleted: number }>(`/api/redis/${encodeURIComponent(connId)}/key/delete`, {
+      method: 'POST',
+      body: JSON.stringify({ database, keys }),
+    }),
+  redisSetTTL: (connId: string, database: string, key: string, ttl: number) =>
+    requestJSON<{ ok: boolean }>(`/api/redis/${encodeURIComponent(connId)}/key/ttl`, {
+      method: 'POST',
+      body: JSON.stringify({ database, key, ttl }),
+    }),
+  redisExec: (connId: string, database: string, command: string) =>
+    requestJSON<{ output: string; durationMs: number }>(`/api/redis/${encodeURIComponent(connId)}/exec`, {
+      method: 'POST',
+      body: JSON.stringify({ database, command }),
+    }),
+
+  // MongoDB operations
+  mongoCollectionInfo: (connId: string, database: string, collection: string) =>
+    requestJSON<{ collection: MongoCollectionInfo }>(
+      `/api/mongo/${encodeURIComponent(connId)}/collection/info?${new URLSearchParams({ database, collection })}`,
+    ),
+  mongoCreateCollection: (connId: string, database: string, collectionName: string) =>
+    requestJSON<{ ok: boolean }>(`/api/mongo/${encodeURIComponent(connId)}/collection/create`, {
+      method: 'POST',
+      body: JSON.stringify({ database, collectionName }),
+    }),
+  mongoDropCollection: (connId: string, database: string, collectionName: string) =>
+    requestJSON<{ ok: boolean }>(`/api/mongo/${encodeURIComponent(connId)}/collection/drop`, {
+      method: 'POST',
+      body: JSON.stringify({ database, collectionName }),
+    }),
+  mongoFindDocuments: (
+    connId: string,
+    payload: {
+      database: string;
+      collectionName: string;
+      filter: string;
+      sort?: string;
+      projection?: string;
+      page: number;
+      pageSize: number;
+    },
+  ) =>
+    requestJSON<MongoQueryResult>(`/api/mongo/${encodeURIComponent(connId)}/documents/find`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  mongoAggregate: (
+    connId: string,
+    payload: { database: string; collectionName: string; pipeline: string },
+  ) =>
+    requestJSON<MongoQueryResult>(`/api/mongo/${encodeURIComponent(connId)}/documents/aggregate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  mongoInsertDocuments: (
+    connId: string,
+    payload: { database: string; collectionName: string; documents: string },
+  ) =>
+    requestJSON<{ ok: boolean; insertedCount: number }>(
+      `/api/mongo/${encodeURIComponent(connId)}/documents/insert`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  mongoReplaceDocument: (
+    connId: string,
+    payload: { database: string; collectionName: string; filter: string; replacement: string },
+  ) =>
+    requestJSON<{ ok: boolean; modifiedCount: number }>(
+      `/api/mongo/${encodeURIComponent(connId)}/documents/replace`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  mongoDeleteDocuments: (
+    connId: string,
+    payload: { database: string; collectionName: string; filter: string; deleteMany?: boolean },
+  ) =>
+    requestJSON<{ ok: boolean; deletedCount: number }>(
+      `/api/mongo/${encodeURIComponent(connId)}/documents/delete`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  // Elasticsearch / OpenSearch operations
+  searchIndexInfo: (connId: string, index: string) =>
+    requestJSON<{ index: SearchIndexInfo }>(
+      `/api/search/${encodeURIComponent(connId)}/index/info?${new URLSearchParams({ index })}`,
+    ),
+  searchCreateIndex: (connId: string, indexName: string, body?: string) =>
+    requestJSON<{ ok: boolean }>(`/api/search/${encodeURIComponent(connId)}/index/create`, {
+      method: 'POST',
+      body: JSON.stringify({ indexName, body }),
+    }),
+  searchDropIndex: (connId: string, indexName: string) =>
+    requestJSON<{ ok: boolean }>(`/api/search/${encodeURIComponent(connId)}/index/drop`, {
+      method: 'POST',
+      body: JSON.stringify({ indexName }),
+    }),
+  searchQuery: (
+    connId: string,
+    payload: { indexName: string; dsl?: string; from?: number; size?: number },
+  ) =>
+    requestJSON<SearchQueryResponse>(`/api/search/${encodeURIComponent(connId)}/query`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  searchIndexDocument: (
+    connId: string,
+    payload: { indexName: string; docId?: string; document: string },
+  ) =>
+    requestJSON<{ ok: boolean; id: string }>(`/api/search/${encodeURIComponent(connId)}/document/index`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  searchDeleteDocument: (connId: string, indexName: string, docId: string) =>
+    requestJSON<{ ok: boolean }>(`/api/search/${encodeURIComponent(connId)}/document/delete`, {
+      method: 'POST',
+      body: JSON.stringify({ indexName, docId }),
+    }),
+
+  // Unified Vector Store operations (Qdrant / Weaviate / Tencent VectorDB)
+  vectorCollectionInfo: (connId: string, database: string, collection: string) =>
+    requestJSON<{ collection: VectorCollectionInfo }>(
+      `/api/vector/${encodeURIComponent(connId)}/collection/info?${new URLSearchParams({ database, collection })}`,
+    ),
+  vectorCreateCollection: (
+    connId: string,
+    payload: {
+      database: string;
+      collectionName: string;
+      dimension: number;
+      metricType?: string;
+      customPayload?: Record<string, unknown>;
+    },
+  ) =>
+    requestJSON<{ ok: boolean }>(`/api/vector/${encodeURIComponent(connId)}/collection/create`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  vectorDropCollection: (connId: string, database: string, collectionName: string) =>
+    requestJSON<{ ok: boolean }>(`/api/vector/${encodeURIComponent(connId)}/collection/drop`, {
+      method: 'POST',
+      body: JSON.stringify({ database, collectionName }),
+    }),
+  vectorBrowsePoints: (
+    connId: string,
+    payload: {
+      database: string;
+      collectionName: string;
+      filter?: string;
+      limit: number;
+      offset: number;
+      cursor?: string;
+      includeVectors: boolean;
+    },
+  ) =>
+    requestJSON<VectorQueryResult>(`/api/vector/${encodeURIComponent(connId)}/points/browse`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  vectorSearchPoints: (
+    connId: string,
+    payload: {
+      database: string;
+      collectionName: string;
+      vectorField?: string;
+      vector: number[];
+      limit: number;
+      filter?: string;
+      includeVectors: boolean;
+    },
+  ) =>
+    requestJSON<VectorQueryResult>(`/api/vector/${encodeURIComponent(connId)}/points/search`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  vectorUpsertPoints: (
+    connId: string,
+    payload: { database: string; collectionName: string; items: Array<Record<string, unknown>> },
+  ) =>
+    requestJSON<{ ok: boolean; affectedRows: number }>(
+      `/api/vector/${encodeURIComponent(connId)}/points/upsert`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  vectorDeletePoints: (
+    connId: string,
+    payload: { database: string; collectionName: string; ids?: unknown[]; filter?: string },
+  ) =>
+    requestJSON<{ ok: boolean }>(`/api/vector/${encodeURIComponent(connId)}/points/delete`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
 
 

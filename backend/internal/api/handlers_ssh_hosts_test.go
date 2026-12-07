@@ -153,6 +153,17 @@ func TestSSHHostPersistenceCopyAndTerminal(t *testing.T) {
 	}
 	// The reloaded standalone host can open a terminal without a database store or pool.
 	handler = DesktopHandler(host, token, NewServer(config.Config{DesktopMode: true}, nil, nil, cipher, "", reloaded).Handler())
+
+	// Test updating SSH host
+	updatePayload := fmt.Sprintf(`{"name":"Renamed Server","ssh":{"host":"127.0.0.1","port":%d,"username":"fixture","authType":"password","insecureIgnoreHostKey":true}}`, port)
+	raw = request(http.MethodPut, "/api/ssh/hosts/"+copied.Host.ID, updatePayload, http.StatusOK)
+	var updated struct {
+		Host store.SSHHostView `json:"host"`
+	}
+	if err := json.Unmarshal(raw, &updated); err != nil || updated.Host.Name != "Renamed Server" {
+		t.Fatalf("update failed: %+v", updated.Host)
+	}
+
 	raw = request(http.MethodPost, "/api/terminal/sessions", fmt.Sprintf(`{"sshHostId":%q,"rows":24,"cols":80}`, copied.Host.ID), http.StatusCreated)
 	var session struct {
 		ID string `json:"sessionId"`

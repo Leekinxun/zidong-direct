@@ -17,4 +17,5 @@ contextBridge.exposeInMainWorld('zidongDesktop', {
   openTerminalWindow: () => ipcRenderer.invoke('terminal:open-window'),
   pasteTerminal: () => ipcRenderer.invoke('terminal:paste'),
   openProxiedChrome: (request) => ipcRenderer.invoke('terminal:open-proxied-chrome', request),
+  selectPrivateKeyFile: () => ipcRenderer.invoke('dialog:select-private-key'),
 });

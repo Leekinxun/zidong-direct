@@ -93,24 +93,38 @@ func GetDialect(engine EngineType) (Dialect, error) {
 }
 
 func AllCapabilities() []EngineCapabilities {
-	order := []EngineType{EngineMySQL, EnginePostgres, EngineSQLite, EngineSQLServer, EngineOracle, EngineDameng}
-	out := make([]EngineCapabilities, 0, len(order))
+	order := []EngineType{
+		EngineMySQL, EngineMariaDB, EnginePostgres, EngineKingbase,
+		EngineSQLite, EngineSQLServer, EngineOracle, EngineDameng,
+		EngineClickHouse, EngineDoris, EngineStarRocks, EngineTDengine,
+	}
+	out := make([]EngineCapabilities, 0, len(order)+3)
 	for _, e := range order {
 		if d, ok := registry[e]; ok {
 			out = append(out, d.Capabilities())
 		}
 	}
+	out = append(out,
+		MilvusCapabilities(),
+		RedisCapabilities(),
+		MongoCapabilities(),
+		SearchCapabilities(EngineElasticsearch),
+		SearchCapabilities(EngineOpenSearch),
+		VectorStoreCapabilities(EngineQdrant),
+		VectorStoreCapabilities(EngineWeaviate),
+		VectorStoreCapabilities(EngineTencentVectorDB),
+	)
 	return out
 }
 
 func QualifiedTable(d Dialect, database, schema, table string) string {
 	switch d.Engine() {
-	case EngineMySQL:
+	case EngineMySQL, EngineMariaDB, EngineDoris, EngineStarRocks, EngineClickHouse, EngineTDengine:
 		if database != "" {
 			return d.QuoteIdent(database) + "." + d.QuoteIdent(table)
 		}
 		return d.QuoteIdent(table)
-	case EnginePostgres, EngineSQLServer, EngineOracle, EngineDameng:
+	case EnginePostgres, EngineKingbase, EngineSQLServer, EngineOracle, EngineDameng:
 		if schema != "" {
 			return d.QuoteIdent(schema) + "." + d.QuoteIdent(table)
 		}
@@ -321,7 +335,7 @@ func BuildWhereClause(d Dialect, cols []ColumnDef, filters []FilterCondition, st
 			parts = append(parts, quotedCol+" "+opSQL)
 			continue
 		}
-		if opSQL == "LIKE" && d.Engine() == EnginePostgres {
+		if opSQL == "LIKE" && d.Engine().IsPostgresLike() {
 			parts = append(parts, "CAST("+quotedCol+" AS TEXT) ILIKE "+d.Placeholder(idx))
 		} else {
 			parts = append(parts, quotedCol+" "+opSQL+" "+d.Placeholder(idx))

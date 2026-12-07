@@ -100,7 +100,7 @@ export function TerminalPanes({ initialTitle, onDestinationChange, ...props }: P
               active={props.active && selectedPane}
               {...(pane.id === 0 ? {} : {
                 autoConnect: Boolean(target),
-                initialSource: target && !('ssh' in target) ? 'saved' as const : 'direct' as const,
+                initialSource: target && 'local' in target ? 'local' as const : target && !('ssh' in target) ? 'saved' as const : 'direct' as const,
                 initialConnectionId: target && 'connectionId' in target ? target.connectionId : undefined,
                 initialHostId: target && 'sshHostId' in target ? target.sshHostId : undefined,
                 initialSettings: target && 'ssh' in target ? target.ssh : undefined,

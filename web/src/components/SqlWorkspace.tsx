@@ -10,6 +10,7 @@ import { api, ApiError } from '../api/client';
 import { saveSqlHistoryItem, useSqlHistory } from '../preferences';
 import type { ConnectionView, EngineCapabilities, EngineType, QueryResult } from '../types/db';
 import { useDatabaseFontSize, useWheelFontZoom } from '../useWheelFontZoom';
+import { AgentDrawer } from './AgentDrawer';
 import { ImportExportModal } from './ImportExportModal';
 
 interface Props {
@@ -21,13 +22,18 @@ interface Props {
   schema: string;
   initialSql?: string;
   onContextChange?: (conn: ConnectionView, database: string, schema: string) => void;
+  onOpenAISettings?: () => void;
 }
 
 function getSqlDialect(engine: EngineType) {
   switch (engine) {
     case 'mysql':
+    case 'mariadb':
+    case 'doris':
+    case 'starrocks':
       return MySQL;
     case 'postgres':
+    case 'kingbase':
       return PostgreSQL;
     case 'sqlite':
       return SQLite;
@@ -46,6 +52,10 @@ function defaultTemplateForEngine(engine: EngineType): string {
       return '-- 按 Ctrl+Enter / Cmd+Enter 执行 SQL\nSELECT BANNER FROM V$VERSION;\n';
     case 'sqlite':
       return "-- 按 Ctrl+Enter / Cmd+Enter 执行 SQL\nSELECT name, type FROM sqlite_master WHERE type IN ('table', 'view');\n";
+    case 'clickhouse':
+      return '-- 按 Ctrl+Enter / Cmd+Enter 执行 ClickHouse SQL\nSELECT version() AS version, currentDatabase() AS db;\n';
+    case 'tdengine':
+      return '-- 按 Ctrl+Enter / Cmd+Enter 执行 TDengine SQL\nSELECT SERVER_VERSION();\n';
     default:
       return '-- 按 Ctrl+Enter / Cmd+Enter 执行 SQL\nSELECT 1 AS ok;\n';
   }
@@ -60,6 +70,7 @@ export const SqlWorkspace: React.FC<Props> = ({
   schema,
   initialSql,
   onContextChange,
+  onOpenAISettings,
 }) => {
   const [selectedConnId, setSelectedConnId] = useState(connectionId);
   const [selectedDb, setSelectedDb] = useState(database);
@@ -90,6 +101,8 @@ export const SqlWorkspace: React.FC<Props> = ({
   const [error, setError] = useState('');
   const [exportSql, setExportSql] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiWidth, setAiWidth] = useState(440);
   const history = useSqlHistory();
 
   // Sync external initial connection if list loads later
@@ -412,6 +425,15 @@ export const SqlWorkspace: React.FC<Props> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            onClick={() => setAiOpen((v) => !v)}
+            className={aiOpen ? 'apple-btn-primary' : 'apple-btn-secondary'}
+            title="打开/关闭 AI SQL 助手"
+          >
+            <Sparkles className={`h-3.5 w-3.5 ${aiOpen ? '' : 'text-indigo-400'}`} />
+            AI 助手
+          </button>
+          <button
+            type="button"
             onClick={() => setHistoryOpen((v) => !v)}
             className="apple-btn-secondary"
           >
@@ -477,6 +499,9 @@ export const SqlWorkspace: React.FC<Props> = ({
         </div>
       )}
 
+      {/* Main Split: Editor+Results & AI SQL Drawer */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col">
       {/* Editor */}
       <div className="h-64 shrink-0 border-b border-slate-800 bg-surface-code" ref={editorHostRef} />
 
@@ -595,6 +620,38 @@ export const SqlWorkspace: React.FC<Props> = ({
             在上方编写 SQL 语句后按 Ctrl+Enter 或点击「运行」查看结果
           </div>
         )}
+      </div>
+      </div>
+
+      <AgentDrawer
+        profile="sql"
+        visible={aiOpen}
+        width={aiWidth}
+        onWidthChange={setAiWidth}
+        onClose={() => setAiOpen(false)}
+        contextBadge={
+          activeConn
+            ? `${activeConn.name}${selectedDb ? ` / ${selectedDb}` : ''}${selectedSchema ? `.${selectedSchema}` : ''} (${activeEngine})`
+            : 'SQL 编辑器'
+        }
+        getContext={() => ({
+          connectionId: selectedConnId,
+          database: selectedDb,
+          schema: selectedSchema,
+          engine: activeEngine,
+          editorSql: viewRef.current?.state.doc.toString() || '',
+        })}
+        onApplySql={(sqlText, mode) => {
+          if (mode === 'append') {
+            const current = viewRef.current?.state.doc.toString() || '';
+            const next = current.trim() ? `${current.trimEnd()}\n\n${sqlText}\n` : `${sqlText}\n`;
+            setEditorContent(next);
+          } else {
+            setEditorContent(sqlText);
+          }
+        }}
+        onOpenAISettings={onOpenAISettings}
+      />
       </div>
 
       {exportSql && (

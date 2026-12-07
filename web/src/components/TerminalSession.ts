@@ -9,7 +9,11 @@ export interface TerminalSize {
 }
 
 export type TerminalSSHSettings = Omit<SSHInput, 'enabled'>;
-export type TerminalTarget = { connectionId: string } | { sshHostId: string } | { ssh: TerminalSSHSettings };
+export type TerminalTarget =
+  | { connectionId: string }
+  | { sshHostId: string }
+  | { ssh: TerminalSSHSettings }
+  | { local: true; shell?: 'cmd' | 'powershell' };
 export type TerminalEncoding = 'utf-8' | 'gbk' | 'gb18030';
 
 const endpoint = '/api/terminal/sessions';
@@ -68,6 +72,10 @@ export class TerminalSession {
     private readonly onEnd: (error?: string) => void,
     private readonly onInputError?: (error: string) => void,
   ) {}
+
+  getSessionId(): string {
+    return this.sessionId;
+  }
 
   async connect(target: TerminalTarget, terminal: Terminal, onReady: () => void, encoding: TerminalEncoding = 'utf-8') {
     const { signal } = this.abort;

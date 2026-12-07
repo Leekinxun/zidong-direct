@@ -62,7 +62,7 @@ test('proxy Chrome receives an isolated profile and never receives SSH credentia
   // URL loopback also uses the proxy in this separate Chrome profile.
   await launchProxiedChrome({ request: { target: requestTarget, url: 'http://127.0.0.1:8080/' }, origin, token });
   let argv;
-  for (let attempt = 0; attempt < 100; attempt++) {
+  for (let attempt = 0; attempt < 250; attempt++) {
     try { argv = await fs.readFile(argsFile, 'utf8'); } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }

@@ -20,6 +20,8 @@ func (s *Server) addSSHHostRoutes(routes *apiRoutes) {
 	}
 	routes.add("GET /api/ssh/hosts", s.handleListSSHHosts)
 	routes.add("POST /api/ssh/hosts", s.handleCreateSSHHost)
+	routes.add("GET /api/ssh/hosts/{id}", s.handleGetSSHHost)
+	routes.add("PUT /api/ssh/hosts/{id}", s.handleUpdateSSHHost)
 	routes.add("DELETE /api/ssh/hosts/{id}", s.handleDeleteSSHHost)
 }
 
@@ -59,7 +61,7 @@ func (s *Server) handleCreateSSHHost(w http.ResponseWriter, r *http.Request) {
 			cfg.AuthType = "password"
 		}
 	}
-	if err := validateSSHHost(cfg); err != nil {
+	if err := validateSSHHost(cfg, false); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_ssh_config", err.Error())
 		return
 	}
@@ -78,6 +80,83 @@ func (s *Server) handleCreateSSHHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]store.SSHHostView{"host": view})
+}
+
+func (s *Server) handleGetSSHHost(w http.ResponseWriter, r *http.Request) {
+	if s.sshHosts == nil {
+		writeError(w, http.StatusServiceUnavailable, "ssh_hosts_unavailable", "SSH 主机存储不可用")
+		return
+	}
+	id := routeConnectionID(r)
+	cfg, err := s.sshHosts.Get(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "ssh_host_not_found", "找不到 SSH 主机")
+		return
+	}
+	var view store.SSHHostView
+	for _, v := range s.sshHosts.List() {
+		if v.ID == id {
+			view = v
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"host": view,
+		"ssh":  cfg,
+	})
+}
+
+func (s *Server) handleUpdateSSHHost(w http.ResponseWriter, r *http.Request) {
+	if s.sshHosts == nil {
+		writeError(w, http.StatusServiceUnavailable, "ssh_hosts_unavailable", "SSH 主机存储不可用")
+		return
+	}
+	id := routeConnectionID(r)
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "invalid_id", "缺少主机 ID")
+		return
+	}
+
+	var req struct {
+		Name string        `json:"name"`
+		SSH  *db.SSHConfig `json:"ssh"`
+	}
+	if !decodeJSONBody(w, r, maxTerminalOpenBody, &req) {
+		return
+	}
+	if req.SSH == nil {
+		writeError(w, http.StatusBadRequest, "invalid_ssh_config", "缺少 SSH 主机配置")
+		return
+	}
+
+	cfg := req.SSH
+	if cfg.AuthType == "" {
+		cfg.AuthType = "password"
+	}
+	if err := validateSSHHost(cfg, true); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_ssh_config", err.Error())
+		return
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if len(name) > 512 {
+		writeError(w, http.StatusBadRequest, "invalid_ssh_host_name", "SSH 主机名称过长")
+		return
+	}
+	if name == "" {
+		name = cfg.Username + "@" + net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	}
+
+	view, err := s.sshHosts.Update(id, name, *cfg)
+	if err != nil {
+		if errors.Is(err, store.ErrSSHHostNotFound) {
+			writeError(w, http.StatusNotFound, "ssh_host_not_found", "找不到要编辑的 SSH 主机")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "ssh_host_update_failed", "无法更新 SSH 主机: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]store.SSHHostView{"host": view})
 }
 
 func (s *Server) handleDeleteSSHHost(w http.ResponseWriter, r *http.Request) {
@@ -109,7 +188,7 @@ func (s *Server) savedConnectionSSH(w http.ResponseWriter, id string) *db.SSHCon
 	return &conn.SSH
 }
 
-func validateSSHHost(cfg *db.SSHConfig) error {
+func validateSSHHost(cfg *db.SSHConfig, allowEmptyCredential bool) error {
 	if err := normalizeDirectTerminalSSH(cfg); err != nil {
 		return err
 	}
@@ -129,14 +208,17 @@ func validateSSHHost(cfg *db.SSHConfig) error {
 		}
 	}
 	if cfg.AuthType == "password" {
-		if cfg.Password == "" {
+		if cfg.Password == "" && !allowEmptyCredential {
 			return errors.New("请输入 SSH 密码")
 		}
 		return nil
 	}
 
 	if strings.TrimSpace(cfg.PrivateKey) == "" {
-		return errors.New("请输入 SSH 私钥")
+		if !allowEmptyCredential {
+			return errors.New("请输入 SSH 私钥")
+		}
+		return nil
 	}
 	var err error
 	if cfg.Passphrase == "" {

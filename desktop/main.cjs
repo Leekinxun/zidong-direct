@@ -34,6 +34,11 @@ function isSqliteDownload(url, origin) {
   return url?.protocol === 'http:' && url.origin === origin && url.pathname === '/api/sqlite/download';
 }
 
+function isSftpDownload(url, origin) {
+  return url?.protocol === 'http:' && url.origin === origin
+    && /^\/api\/terminal\/sessions\/[a-f0-9]{32}\/sftp\/download$/.test(url.pathname);
+}
+
 function isTerminalStream(url, origin) {
   return url?.protocol === 'ws:' && `http://${url.host}` === origin
     && /^\/api\/terminal\/sessions\/[a-f0-9]{32}\/stream$/.test(url.pathname) && !url.search;
@@ -84,7 +89,8 @@ function restrictSession(workbenchSession, win, origin, token) {
     const allowed = item.getURLChain().every((value) => {
       const url = parseURL(value);
       return url?.origin === origin && (
-        url.protocol === 'blob:' || (isSqliteDownload(url, origin) && item.getMimeType() === 'application/octet-stream')
+        url.protocol === 'blob:'
+        || ((isSqliteDownload(url, origin) || isSftpDownload(url, origin)) && item.getMimeType() === 'application/octet-stream')
       );
     });
     if (!ownWindow(contents) || !allowed) {
@@ -110,7 +116,7 @@ function restrictSession(workbenchSession, win, origin, token) {
   });
 }
 
-async function openWindow(origin, token, terminalOnly = false) {
+async function openWindow(origin, token, terminalOnly = false, initialSource = '') {
   const workspace = activeWindow;
   if (terminalOnly && (!workspace || workspace.origin !== origin || workspace.token !== token)) {
     throw new Error('本地工作台尚未就绪');
@@ -152,7 +158,8 @@ async function openWindow(origin, token, terminalOnly = false) {
     if (!isWorkbenchPage(url, origin)) event.preventDefault();
   };
   win.webContents.on('will-navigate', (event, url) => {
-    if (isSqliteDownload(parseURL(url), origin)) {
+    const parsed = parseURL(url);
+    if (isSqliteDownload(parsed, origin) || isSftpDownload(parsed, origin)) {
       event.preventDefault();
       win.webContents.downloadURL(url);
     } else {
@@ -189,7 +196,10 @@ async function openWindow(origin, token, terminalOnly = false) {
     });
   });
   const url = new URL('/', origin);
-  if (terminalOnly) url.searchParams.set('workspace', 'terminal');
+  if (terminalOnly) {
+    url.searchParams.set('workspace', 'terminal');
+    if (initialSource) url.searchParams.set('source', initialSource);
+  }
   try {
     await win.loadURL(url.href);
     if (!quitting && !win.isDestroyed()) win.show();
@@ -200,18 +210,18 @@ async function openWindow(origin, token, terminalOnly = false) {
   return { rendererGone };
 }
 
-async function openTerminalWindow() {
+async function openTerminalWindow(source = '') {
   if (quitting) return;
   if (!activeWindow || activeWindow.win.isDestroyed()) throw new Error('本地工作台尚未就绪');
   const { origin, token } = activeWindow;
-  await openWindow(origin, token, true);
+  await openWindow(origin, token, true, source);
 }
 
-async function openTerminalWindowFromMenu() {
+async function openTerminalWindowFromMenu(source = '') {
   try {
-    await openTerminalWindow();
+    await openTerminalWindow(source);
   } catch (error) {
-    if (!quitting) dialog.showErrorBox('无法打开 SSH 终端窗口', error.message);
+    if (!quitting) dialog.showErrorBox('无法打开终端窗口', error.message);
   }
 }
 
@@ -248,14 +258,55 @@ function registerWorkbenchHandlers() {
   ipcMain.handle('terminal:open-proxied-chrome', fromWorkbench((request, { origin, token }) =>
     launchProxiedChrome({ request, origin, token }),
   ));
+  ipcMain.handle('dialog:select-private-key', fromWorkbench(async (_value, { win }) => {
+    const os = require('node:os');
+    const sshDir = path.join(os.homedir(), '.ssh');
+    const result = await dialog.showOpenDialog(win, {
+      title: '选择 SSH 私钥文件',
+      defaultPath: sshDir,
+      buttonLabel: '选择私钥',
+      properties: ['openFile', 'showHiddenFiles'],
+      filters: [
+        { name: '所有文件 (*.*)', extensions: ['*'] },
+        { name: '私钥文件 (*.pem;*.key;id_*)', extensions: ['pem', 'key', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa', 'ppk'] },
+      ],
+    });
+
+    if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+      return null;
+    }
+
+    const filePath = result.filePaths[0];
+    try {
+      const content = await fs.readFile(filePath, 'utf8');
+      return {
+        path: filePath,
+        filename: path.basename(filePath),
+        content,
+      };
+    } catch {
+      return {
+        path: filePath,
+        filename: path.basename(filePath),
+        content: '',
+      };
+    }
+  }));
 }
 
 function setMenu() {
-  const fileItems = [{
-    label: '新终端窗口',
-    accelerator: 'CommandOrControl+Shift+N',
-    click: () => void openTerminalWindowFromMenu(),
-  }];
+  const fileItems = [
+    {
+      label: '新终端窗口',
+      accelerator: 'CommandOrControl+Shift+N',
+      click: () => void openTerminalWindowFromMenu(),
+    },
+    {
+      label: '新本机终端窗口 (CMD)',
+      accelerator: 'CommandOrControl+Alt+N',
+      click: () => void openTerminalWindowFromMenu('local'),
+    },
+  ];
   if (process.platform === 'win32' && app.isPackaged) {
     fileItems.push({ type: 'separator' }, {
       label: '打开卸载面板…',

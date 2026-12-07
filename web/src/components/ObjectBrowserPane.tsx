@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Copy,
-  Database,
   Download,
   Edit3,
   Eraser,
@@ -26,6 +25,7 @@ import { api, ApiError } from '../api/client';
 import { useSqlHistory } from '../preferences';
 import type { ConnectionView, DatabaseObject, EngineCapabilities, EngineType } from '../types/db';
 import { BrandLogo } from './BrandLogo';
+import { ENGINE_CATALOG, EngineIcon } from './EngineIcon';
 import { ImportExportModal } from './ImportExportModal';
 
 export type ObjectCategory = 'all' | 'tables' | 'views' | 'queries';
@@ -149,7 +149,7 @@ export const ObjectBrowserPane: React.FC<Props> = ({
   }, [connection?.id, database, schema, refreshSignal]);
 
   const tableObjects = useMemo(
-    () => objects.filter((o) => o.type === 'TABLE'),
+    () => objects.filter((o) => o.type === 'TABLE' || o.type === 'COLLECTION' || o.type === 'KEYSPACE'),
     [objects],
   );
   const viewObjects = useMemo(
@@ -172,12 +172,25 @@ export const ObjectBrowserPane: React.FC<Props> = ({
 
   const buildSelectPreviewSql = (conn: ConnectionView, sch: string, tbl: string) => {
     const q = (ident: string) => {
-      if (conn.engine === 'mysql') return '`' + ident.replace(/`/g, '``') + '`';
+      if (
+        conn.engine === 'mysql' ||
+        conn.engine === 'mariadb' ||
+        conn.engine === 'doris' ||
+        conn.engine === 'starrocks' ||
+        conn.engine === 'clickhouse' ||
+        conn.engine === 'tdengine'
+      ) {
+        return '`' + ident.replace(/`/g, '``') + '`';
+      }
       if (conn.engine === 'sqlserver') return '[' + ident.replace(/]/g, ']]') + ']';
       return '"' + ident.replace(/"/g, '""') + '"';
     };
     const target =
-      conn.engine === 'postgres' || conn.engine === 'sqlserver' || conn.engine === 'oracle' || conn.engine === 'dameng'
+      conn.engine === 'postgres' ||
+      conn.engine === 'kingbase' ||
+      conn.engine === 'sqlserver' ||
+      conn.engine === 'oracle' ||
+      conn.engine === 'dameng'
         ? sch
           ? `${q(sch)}.${q(tbl)}`
           : q(tbl)
@@ -228,29 +241,20 @@ export const ObjectBrowserPane: React.FC<Props> = ({
         <div>
           <h2 className="text-base font-semibold text-slate-100">欢迎使用 紫东直连 数据库管理工作台</h2>
           <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-slate-400">
-            采用经典桌面数据库客户端布局，支持 MySQL、PostgreSQL、SQLite、SQL Server、Oracle 与达梦 DM8。
-            请点击上方工具栏「连接」或下方快捷入口创建您的第一个数据库连接。
+            支持 20 种主流数据库（含 WeKnora 全部 8 种向量/检索引擎）：关系型、OLAP、时序、Redis、MongoDB、Milvus、Qdrant、Elasticsearch、OpenSearch、Weaviate 与 Tencent VectorDB。
+            可在左侧空白处右键打开级联菜单，或点击下方快捷入口新建连接。
           </p>
         </div>
-        <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-6">
-          {(
-            [
-              { engine: 'mysql', label: 'MySQL', color: 'border-sky-800/80 bg-sky-950/50 text-sky-300 hover:bg-sky-900/60' },
-              { engine: 'postgres', label: 'PostgreSQL', color: 'border-indigo-800/80 bg-indigo-950/50 text-indigo-300 hover:bg-indigo-900/60' },
-              { engine: 'sqlite', label: 'SQLite', color: 'border-emerald-800/80 bg-emerald-950/50 text-emerald-300 hover:bg-emerald-900/60' },
-              { engine: 'sqlserver', label: 'SQL Server', color: 'border-amber-800/80 bg-amber-950/50 text-amber-300 hover:bg-amber-900/60' },
-              { engine: 'oracle', label: 'Oracle', color: 'border-rose-800/80 bg-rose-950/50 text-rose-300 hover:bg-rose-900/60' },
-              { engine: 'dameng', label: '达梦 DM8', color: 'border-cyan-800/80 bg-cyan-950/50 text-cyan-300 hover:bg-cyan-900/60' },
-            ] as Array<{ engine: EngineType; label: string; color: string }>
-          ).map((item) => (
+        <div className="grid max-w-3xl grid-cols-3 gap-2.5 sm:grid-cols-5">
+          {ENGINE_CATALOG.map((item) => (
             <button
               key={item.engine}
               type="button"
               onClick={() => onNewConnection(item.engine)}
-              className={`flex flex-col items-center gap-1.5 rounded-lg border px-4 py-3 text-xs font-medium transition ${item.color}`}
+              className={`flex flex-col items-center gap-1.5 rounded-lg border px-3 py-2.5 text-xs font-medium transition ${item.cardCls}`}
             >
-              <Database className="h-5 w-5" />
-              <span>新建 {item.label}</span>
+              <EngineIcon engine={item.engine} className="h-5 w-5" />
+              <span>{item.label}</span>
             </button>
           ))}
         </div>

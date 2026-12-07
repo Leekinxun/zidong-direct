@@ -1,4 +1,24 @@
-export type EngineType = 'mysql' | 'postgres' | 'sqlite' | 'sqlserver' | 'oracle' | 'dameng';
+export type EngineType =
+  | 'mysql'
+  | 'mariadb'
+  | 'postgres'
+  | 'kingbase'
+  | 'sqlite'
+  | 'sqlserver'
+  | 'oracle'
+  | 'dameng'
+  | 'doris'
+  | 'starrocks'
+  | 'clickhouse'
+  | 'tdengine'
+  | 'milvus'
+  | 'redis'
+  | 'mongodb'
+  | 'qdrant'
+  | 'elasticsearch'
+  | 'opensearch'
+  | 'weaviate'
+  | 'tencent_vectordb';
 
 export interface SSHView {
   enabled: boolean;
@@ -88,7 +108,7 @@ export interface EngineCapabilities {
 
 export interface DatabaseObject {
   name: string;
-  type: 'TABLE' | 'VIEW' | 'MATERIALIZED VIEW' | string;
+  type: 'TABLE' | 'VIEW' | 'MATERIALIZED VIEW' | 'COLLECTION' | string;
   schema?: string;
   rowEstimate?: number | null;
   engine?: string;
@@ -195,6 +215,174 @@ export interface SQLiteFileEntry {
   modifiedAt: string;
 }
 
+export interface MilvusFieldInfo {
+  id: number;
+  name: string;
+  type: string;
+  primaryKey: boolean;
+  autoId: boolean;
+  nullable?: boolean;
+  partitionKey?: boolean;
+  description?: string;
+  dimension?: number;
+  maxLength?: number;
+  elementType?: string;
+  maxCapacity?: number;
+  isVector: boolean;
+  params?: Record<string, string>;
+}
+
+export interface MilvusIndexInfo {
+  indexName: string;
+  fieldName: string;
+  indexType?: string;
+  metricType?: string;
+  indexState?: string;
+  totalRows?: number;
+  indexedRows?: number;
+  pendingRows?: number;
+}
+
+export interface MilvusCollectionDetail {
+  database: string;
+  collectionName: string;
+  description?: string;
+  autoId: boolean;
+  enableDynamicField: boolean;
+  shardsNum: number;
+  loadState: string;
+  loadProgress: number;
+  rowCount: number;
+  primaryField?: string;
+  vectorFields: string[];
+  fields: MilvusFieldInfo[];
+  indexes: MilvusIndexInfo[];
+  partitions: string[];
+  aliases?: string[];
+}
+
+export interface MilvusEntityResult {
+  rows: Array<Record<string, unknown>>;
+  rowCount: number;
+  durationMs: number;
+}
+
+export interface RedisServerInfo {
+  version: string;
+  mode: string;
+  usedMemoryHuman: string;
+  connectedClients: string;
+  uptimeDays: string;
+  dbSize: number;
+  keyspace: Record<string, number>;
+}
+
+export interface RedisKeyEntry {
+  key: string;
+  type: string;
+  ttl: number;
+}
+
+export interface RedisScanResult {
+  cursor: string;
+  keys: RedisKeyEntry[];
+  dbSize: number;
+}
+
+export interface RedisZSetMember {
+  member: string;
+  score: string;
+}
+
+export interface RedisKeyDetail {
+  key: string;
+  type: string;
+  ttl: number;
+  length: number;
+  value: unknown;
+}
+
+export interface MongoIndexInfo {
+  name: string;
+  keys: string;
+  unique: boolean;
+}
+
+export interface MongoCollectionInfo {
+  database: string;
+  collectionName: string;
+  documentCount: number;
+  indexes: MongoIndexInfo[];
+  sampleFields: string[];
+}
+
+export interface MongoQueryResult {
+  documents: Array<Record<string, unknown>>;
+  totalCount: number;
+  rowCount: number;
+  durationMs: number;
+}
+
+export interface SearchFieldMapping {
+  name: string;
+  type: string;
+  dimension?: number;
+  analyzer?: string;
+}
+
+export interface SearchIndexInfo {
+  indexName: string;
+  engine: EngineType;
+  docCount: number;
+  fields: SearchFieldMapping[];
+  rawMapping: unknown;
+  rawSettings?: unknown;
+}
+
+export interface SearchHit {
+  id: string;
+  index: string;
+  score?: number | null;
+  source: Record<string, unknown>;
+}
+
+export interface SearchQueryResponse {
+  hits: SearchHit[];
+  total: number;
+  tookMs: number;
+  raw?: unknown;
+}
+
+export interface VectorFieldMeta {
+  name: string;
+  type: string;
+  dimension?: number;
+  metricType?: string;
+  indexType?: string;
+  description?: string;
+  isVector: boolean;
+}
+
+export interface VectorCollectionInfo {
+  engine: EngineType;
+  database: string;
+  collectionName: string;
+  status?: string;
+  pointCount: number;
+  dimension?: number;
+  metricType?: string;
+  vectorFields: string[];
+  fields: VectorFieldMeta[];
+  rawConfig?: unknown;
+}
+
+export interface VectorQueryResult {
+  rows: Array<Record<string, unknown>>;
+  rowCount: number;
+  nextCursor?: string;
+  durationMs: number;
+}
+
 export type WorkbenchTab =
   | {
       id: string;
@@ -205,6 +393,7 @@ export type WorkbenchTab =
       database: string;
       schema: string;
       table: string;
+      initialMilvusTab?: 'browse' | 'search' | 'schema';
     }
   | {
       id: string;

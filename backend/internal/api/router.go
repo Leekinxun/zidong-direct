@@ -10,6 +10,7 @@ import (
 	"web-db-client/internal/config"
 	"web-db-client/internal/crypto"
 	"web-db-client/internal/db"
+	"web-db-client/internal/llm"
 	"web-db-client/internal/store"
 )
 
@@ -22,6 +23,11 @@ type Server struct {
 	terminals      terminalSessions
 	sshHosts       *store.SSHHostStore
 	browserProxies browserProxyRegistry
+	llmStore       *llm.Store
+	aiSessions     *llm.SessionStore
+	aiTimeline     *llm.TimelineStore
+	aiRuns         *aiRunManager
+	apiClient      *store.APIClientStore
 }
 
 func NewServer(cfg config.Config, st *store.ConnectionStore, pools *db.PoolManager, cipher *crypto.Cipher, staticDir string, sshHosts *store.SSHHostStore) *Server {
@@ -32,7 +38,24 @@ func NewServer(cfg config.Config, st *store.ConnectionStore, pools *db.PoolManag
 		auth:      NewAuthHandler(cfg, cipher),
 		staticDir: staticDir,
 		sshHosts:  sshHosts,
+		aiRuns:    newAIRunManager(),
 	}
+}
+
+func (s *Server) SetLLMStore(st *llm.Store) *Server {
+	s.llmStore = st
+	return s
+}
+
+func (s *Server) SetAIStores(sessions *llm.SessionStore, timeline *llm.TimelineStore) *Server {
+	s.aiSessions = sessions
+	s.aiTimeline = timeline
+	return s
+}
+
+func (s *Server) SetAPIClientStore(st *store.APIClientStore) *Server {
+	s.apiClient = st
+	return s
 }
 
 func (s *Server) Handler() http.Handler {
@@ -78,6 +101,12 @@ func (s *Server) Handler() http.Handler {
 	s.addTerminalRoutes(&routes)
 	s.addSSHHostRoutes(&routes)
 	s.addBrowserProxyRoutes(&routes)
+	s.addAIRoutes(&routes)
+	s.addMilvusRoutes(&routes)
+	s.addRedisRoutes(&routes)
+	s.addMongoRoutes(&routes)
+	s.addSearchAndVectorRoutes(&routes)
+	s.addAPIClientRoutes(&routes)
 
 	mux := http.NewServeMux()
 	mux.Handle("/", routes.withFallback(s.spaHandler()))

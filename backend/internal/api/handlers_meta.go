@@ -25,6 +25,76 @@ func (s *Server) handleListDatabases(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.QueryTimeout)
 	defer cancel()
 
+	if cfg, err := s.store.Get(connID); err == nil && cfg.Engine.IsNonSQL() {
+		switch cfg.Engine {
+		case db.EngineMilvus:
+			client, mErr := s.pools.AcquireMilvus(ctx, cfg)
+			if mErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", mErr.Error())
+				return
+			}
+			dbs, qErr := client.ListDatabases(ctx)
+			if qErr != nil {
+				writeError(w, http.StatusBadRequest, "query_failed", qErr.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"databases": dbs})
+			return
+		case db.EngineRedis:
+			client, rErr := s.pools.AcquireRedis(ctx, cfg)
+			if rErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", rErr.Error())
+				return
+			}
+			dbs, qErr := client.ListDatabases(ctx)
+			if qErr != nil {
+				writeError(w, http.StatusBadRequest, "query_failed", qErr.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"databases": dbs})
+			return
+		case db.EngineMongoDB:
+			client, mErr := s.pools.AcquireMongo(ctx, cfg)
+			if mErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", mErr.Error())
+				return
+			}
+			dbs, qErr := client.ListDatabases(ctx)
+			if qErr != nil {
+				writeError(w, http.StatusBadRequest, "query_failed", qErr.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"databases": dbs})
+			return
+		case db.EngineElasticsearch, db.EngineOpenSearch:
+			client, sErr := s.pools.AcquireSearch(ctx, cfg)
+			if sErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", sErr.Error())
+				return
+			}
+			dbs, qErr := client.ListDatabases(ctx)
+			if qErr != nil {
+				writeError(w, http.StatusBadRequest, "query_failed", qErr.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"databases": dbs})
+			return
+		case db.EngineQdrant, db.EngineWeaviate, db.EngineTencentVectorDB:
+			client, vErr := s.pools.AcquireVector(ctx, cfg)
+			if vErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", vErr.Error())
+				return
+			}
+			dbs, qErr := client.ListDatabases(ctx)
+			if qErr != nil {
+				writeError(w, http.StatusBadRequest, "query_failed", qErr.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"databases": dbs})
+			return
+		}
+	}
+
 	cfg, handle, dialect, err := s.acquireDB(ctx, connID, "")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "connect_failed", err.Error())
@@ -47,7 +117,25 @@ func (s *Server) handleDescribeDatabase(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.QueryTimeout)
 	defer cancel()
 
-	_, handle, dialect, err := s.acquireDB(ctx, routeConnectionID(r), database)
+	connID := routeConnectionID(r)
+	if cfg, err := s.store.Get(connID); err == nil && cfg.Engine.IsNonSQL() {
+		comment := "Milvus Vector Database (REST API v2)"
+		if cfg.Engine == db.EngineRedis {
+			comment = "Redis Key-Value Store (RESP2)"
+		} else if cfg.Engine == db.EngineMongoDB {
+			comment = "MongoDB Document Database"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"database": db.DatabaseDetails{
+				Name:             database,
+				Comment:          comment,
+				CommentSupported: false,
+			},
+		})
+		return
+	}
+
+	_, handle, dialect, err := s.acquireDB(ctx, connID, database)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "connect_failed", err.Error())
 		return
@@ -65,6 +153,11 @@ func (s *Server) handleListSchemas(w http.ResponseWriter, r *http.Request) {
 	database := r.URL.Query().Get("database")
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.QueryTimeout)
 	defer cancel()
+
+	if cfg, err := s.store.Get(connID); err == nil && cfg.Engine.IsNonSQL() {
+		writeJSON(w, http.StatusOK, map[string]any{"schemas": []string{}})
+		return
+	}
 
 	cfg, handle, dialect, err := s.acquireDB(ctx, connID, database)
 	if err != nil {
@@ -85,6 +178,86 @@ func (s *Server) handleListObjects(w http.ResponseWriter, r *http.Request) {
 	schema := r.URL.Query().Get("schema")
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.QueryTimeout)
 	defer cancel()
+
+	if cfg, err := s.store.Get(connID); err == nil && cfg.Engine.IsNonSQL() {
+		if database == "" {
+			database = cfg.Database
+		}
+		switch cfg.Engine {
+		case db.EngineMilvus:
+			client, mErr := s.pools.AcquireMilvus(ctx, cfg)
+			if mErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", mErr.Error())
+				return
+			}
+			objs, qErr := client.ListCollections(ctx, database)
+			if qErr != nil {
+				writeError(w, http.StatusBadRequest, "query_failed", qErr.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"objects": objs})
+			return
+		case db.EngineMongoDB:
+			client, mErr := s.pools.AcquireMongo(ctx, cfg)
+			if mErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", mErr.Error())
+				return
+			}
+			objs, qErr := client.ListCollections(ctx, database)
+			if qErr != nil {
+				writeError(w, http.StatusBadRequest, "query_failed", qErr.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"objects": objs})
+			return
+		case db.EngineRedis:
+			client, rErr := s.pools.AcquireRedis(ctx, cfg)
+			if rErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", rErr.Error())
+				return
+			}
+			info, _ := client.GetInfo(ctx, database)
+			cnt := info.DBSize
+			writeJSON(w, http.StatusOK, map[string]any{
+				"objects": []db.DatabaseObject{
+					{
+						Name:        "键值浏览器 & CLI",
+						Type:        "KEYSPACE",
+						RowEstimate: &cnt,
+						Engine:      info.Version,
+						Comment:     "打开 Redis 键值管理与终端",
+					},
+				},
+			})
+			return
+		case db.EngineElasticsearch, db.EngineOpenSearch:
+			client, sErr := s.pools.AcquireSearch(ctx, cfg)
+			if sErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", sErr.Error())
+				return
+			}
+			objs, qErr := client.ListIndices(ctx)
+			if qErr != nil {
+				writeError(w, http.StatusBadRequest, "query_failed", qErr.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"objects": objs})
+			return
+		case db.EngineQdrant, db.EngineWeaviate, db.EngineTencentVectorDB:
+			client, vErr := s.pools.AcquireVector(ctx, cfg)
+			if vErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", vErr.Error())
+				return
+			}
+			objs, qErr := client.ListCollections(ctx, database)
+			if qErr != nil {
+				writeError(w, http.StatusBadRequest, "query_failed", qErr.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"objects": objs})
+			return
+		}
+	}
 
 	cfg, handle, dialect, err := s.acquireDB(ctx, connID, database)
 	if err != nil {
@@ -114,6 +287,77 @@ func (s *Server) handleDescribeTable(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.QueryTimeout)
 	defer cancel()
 
+	if cfg, err := s.store.Get(connID); err == nil && cfg.Engine.IsNonSQL() {
+		if database == "" {
+			database = cfg.Database
+		}
+		switch cfg.Engine {
+		case db.EngineMilvus:
+			client, mErr := s.pools.AcquireMilvus(ctx, cfg)
+			if mErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", mErr.Error())
+				return
+			}
+			detail, dErr := client.GetCollectionDetail(ctx, database, table)
+			if dErr != nil {
+				writeError(w, http.StatusBadRequest, "describe_failed", dErr.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"schema": detail.ToTableSchema()})
+			return
+		case db.EngineMongoDB:
+			client, mErr := s.pools.AcquireMongo(ctx, cfg)
+			if mErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", mErr.Error())
+				return
+			}
+			info, dErr := client.GetCollectionInfo(ctx, database, table)
+			if dErr != nil {
+				writeError(w, http.StatusBadRequest, "describe_failed", dErr.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"schema": info.ToTableSchema()})
+			return
+		case db.EngineRedis:
+			writeJSON(w, http.StatusOK, map[string]any{
+				"schema": db.TableSchema{
+					Database:    database,
+					Table:       table,
+					Columns:     []db.ColumnDef{},
+					Indexes:     []db.IndexDef{},
+					ForeignKeys: []db.ForeignKeyDef{},
+				},
+			})
+			return
+		case db.EngineElasticsearch, db.EngineOpenSearch:
+			client, sErr := s.pools.AcquireSearch(ctx, cfg)
+			if sErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", sErr.Error())
+				return
+			}
+			info, dErr := client.GetIndexInfo(ctx, table)
+			if dErr != nil {
+				writeError(w, http.StatusBadRequest, "describe_failed", dErr.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"schema": info.ToTableSchema()})
+			return
+		case db.EngineQdrant, db.EngineWeaviate, db.EngineTencentVectorDB:
+			client, vErr := s.pools.AcquireVector(ctx, cfg)
+			if vErr != nil {
+				writeError(w, http.StatusBadRequest, "connect_failed", vErr.Error())
+				return
+			}
+			info, dErr := client.GetCollectionInfo(ctx, database, table)
+			if dErr != nil {
+				writeError(w, http.StatusBadRequest, "describe_failed", dErr.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"schema": info.ToTableSchema()})
+			return
+		}
+	}
+
 	cfg, handle, dialect, err := s.acquireDB(ctx, connID, database)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "connect_failed", err.Error())
@@ -142,6 +386,11 @@ func (s *Server) handleAutocomplete(w http.ResponseWriter, r *http.Request) {
 	schema := r.URL.Query().Get("schema")
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.QueryTimeout)
 	defer cancel()
+
+	if cfg, err := s.store.Get(connID); err == nil && cfg.Engine.IsNonSQL() {
+		writeJSON(w, http.StatusOK, map[string]any{"tables": []db.AutocompleteTable{}})
+		return
+	}
 
 	cfg, handle, dialect, err := s.acquireDB(ctx, connID, database)
 	if err != nil {

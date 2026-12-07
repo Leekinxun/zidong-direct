@@ -318,6 +318,59 @@ func testDirectTerminalOpensShell(t *testing.T, useWebSocket bool, charset strin
 	}
 }
 
+func TestLocalTerminalSession(t *testing.T) {
+	const token = "fixture-desktop-token"
+	server := httptest.NewUnstartedServer(nil)
+	service := NewServer(config.Config{DesktopMode: true}, nil, nil, nil, "", nil)
+	server.Config.Handler = DesktopHandler(server.Listener.Addr().String(), token, service.Handler())
+	server.Start()
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 5 * time.Second
+
+	request := func(method, route, body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(method, server.URL+route, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(DesktopTokenHeader, token)
+		response, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+
+	res := request(http.MethodPost, "/api/terminal/sessions", `{"local":true,"shell":"cmd","rows":24,"cols":80}`)
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(res.Body)
+		t.Fatalf("expected 201, got %d: %s", res.StatusCode, string(body))
+	}
+	var session struct {
+		ID string `json:"sessionId"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&session); err != nil || session.ID == "" {
+		t.Fatalf("decode session failed: %v", err)
+	}
+
+	// Verify SFTP on local session returns expected error
+	sftpRes := request(http.MethodGet, "/api/terminal/sessions/"+session.ID+"/sftp/list", "")
+	defer sftpRes.Body.Close()
+	sftpBody, _ := io.ReadAll(sftpRes.Body)
+	if sftpRes.StatusCode != http.StatusBadRequest || !strings.Contains(string(sftpBody), "本机终端不支持 SFTP") {
+		t.Fatalf("expected sftp error for local session, got code %d: %s", sftpRes.StatusCode, string(sftpBody))
+	}
+
+	// Close session
+	closeRes := request(http.MethodDelete, "/api/terminal/sessions/"+session.ID, "")
+	defer closeRes.Body.Close()
+	if closeRes.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d", closeRes.StatusCode)
+	}
+}
+
 func serveDirectTerminalFixture(listener net.Listener, signer gossh.Signer) {
 	serveTerminalFixture(listener, signer, "", nil)
 }

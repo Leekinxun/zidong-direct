@@ -3,7 +3,9 @@ import { CheckCircle2, Download, FolderOpen, KeyRound, Loader2, Plus, Shield, Te
 import { api, ApiError } from '../api/client';
 import { isDesktop } from '../preferences';
 import type { ConnectionInput, ConnectionView, EngineType, SQLiteFileEntry, SSHHostSaveInput } from '../types/db';
+import { ENGINE_CATALOG, ENGINE_META_MAP, EngineIcon } from './EngineIcon';
 import { PasswordField } from './PasswordField';
+import { PrivateKeyField } from './PrivateKeyField';
 import { testTerminalConnection, type TerminalSSHSettings } from './TerminalSession';
 
 interface Props {
@@ -19,20 +21,48 @@ type ConnectionTab = 'general' | 'ssh';
 
 const DEFAULT_PORTS: Record<EngineType, number> = {
   mysql: 3306,
+  mariadb: 3306,
   postgres: 5432,
+  kingbase: 54321,
   sqlite: 0,
   sqlserver: 1433,
   oracle: 1521,
   dameng: 5236,
+  doris: 9030,
+  starrocks: 9030,
+  clickhouse: 8123,
+  tdengine: 6041,
+  milvus: 19530,
+  redis: 6379,
+  mongodb: 27017,
+  qdrant: 6333,
+  elasticsearch: 9200,
+  opensearch: 9200,
+  weaviate: 8080,
+  tencent_vectordb: 80,
 };
 
 const ENGINE_LABELS: Record<EngineType, string> = {
-  mysql: 'MySQL / MariaDB',
+  mysql: 'MySQL',
+  mariadb: 'MariaDB',
   postgres: 'PostgreSQL',
+  kingbase: 'Kingbase (人大金仓)',
   sqlite: 'SQLite',
   sqlserver: 'SQL Server',
   oracle: 'Oracle Database',
   dameng: '达梦数据库 (DM8)',
+  doris: 'Apache Doris',
+  starrocks: 'StarRocks',
+  clickhouse: 'ClickHouse (HTTP)',
+  tdengine: 'TDengine (REST)',
+  milvus: 'Milvus 向量数据库 (REST v2)',
+  redis: 'Redis',
+  mongodb: 'MongoDB',
+  qdrant: 'Qdrant 向量数据库',
+  elasticsearch: 'Elasticsearch',
+  opensearch: 'OpenSearch',
+  weaviate: 'Weaviate 向量数据库',
+  tencent_vectordb: 'Tencent VectorDB (腾讯云向量库)',
 };
 
 export const ConnectionModal: React.FC<Props> = ({ editing, initialEngine, onClose, onSaved, onOpenSSHTerminal, onSaveSSHHost }) => {
@@ -60,6 +90,7 @@ export const ConnectionModal: React.FC<Props> = ({ editing, initialEngine, onClo
   const [sshAuthType, setSshAuthType] = useState<'password' | 'privateKey'>(editing?.ssh.authType || 'password');
   const [sshPassword, setSshPassword] = useState('');
   const [sshPrivateKey, setSshPrivateKey] = useState('');
+  const [sshKeyPath, setSshKeyPath] = useState('');
   const [sshPassphrase, setSshPassphrase] = useState('');
   const [sshFingerprint, setSshFingerprint] = useState(editing?.ssh.hostKeyFingerprint || '');
   const [sshIgnoreHostKey, setSshIgnoreHostKey] = useState(editing?.ssh.insecureIgnoreHostKey ?? true);
@@ -276,15 +307,18 @@ export const ConnectionModal: React.FC<Props> = ({ editing, initialEngine, onClo
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-xs text-slate-300">数据库类型</label>
+                  <label className="mb-1 flex items-center gap-1.5 text-xs text-slate-300">
+                    <EngineIcon engine={engine} className="h-3.5 w-3.5" />
+                    <span>数据库类型</span>
+                  </label>
                   <select
                     value={engine}
                     onChange={(e) => handleEngineChange(e.target.value as EngineType)}
                     className="w-full rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm text-slate-100 outline-none focus:border-indigo-500"
                   >
-                    {(Object.keys(ENGINE_LABELS) as EngineType[]).map((key) => (
-                      <option key={key} value={key}>
-                        {ENGINE_LABELS[key]}
+                    {ENGINE_CATALOG.map((item) => (
+                      <option key={item.engine} value={item.engine}>
+                        {ENGINE_LABELS[item.engine]} (默认 {item.defaultPort || '本地文件'})
                       </option>
                     ))}
                   </select>
@@ -416,6 +450,12 @@ export const ConnectionModal: React.FC<Props> = ({ editing, initialEngine, onClo
                             : 'Oracle Service Name'
                           : engine === 'dameng'
                           ? '默认模式 / Schema（可选）'
+                          : engine === 'redis'
+                          ? '默认库号（如 0 或 db0）'
+                          : engine === 'milvus'
+                          ? '默认数据库（默认 default）'
+                          : engine === 'mongodb'
+                          ? '认证库 / 默认库（如 admin）'
                           : '默认数据库（可选）'}
                       </label>
                       <input
@@ -425,6 +465,14 @@ export const ConnectionModal: React.FC<Props> = ({ editing, initialEngine, onClo
                             ? '例如：ORCLPDB1 / ORCL'
                             : engine === 'dameng'
                             ? '例如：SYSDBA（留空则按用户名默认模式）'
+                            : engine === 'redis'
+                            ? '例如：0（默认 db0）'
+                            : engine === 'milvus'
+                            ? 'default（留空默认连接 default 库）'
+                            : engine === 'mongodb'
+                            ? '留空默认 admin 认证，连接后浏览全库'
+                            : engine === 'kingbase'
+                            ? '例如：test / kingbase'
                             : '留空则连接后浏览全库'
                         }
                         value={database}
@@ -465,16 +513,46 @@ export const ConnectionModal: React.FC<Props> = ({ editing, initialEngine, onClo
 
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="mb-1 block text-xs text-slate-300">用户名</label>
+                      <label className="mb-1 block text-xs text-slate-300">
+                        {engine === 'milvus' || engine === 'qdrant' || engine === 'weaviate'
+                          ? '用户名（可选，API Key 模式留空）'
+                          : engine === 'tencent_vectordb'
+                          ? 'Account（默认 root）'
+                          : engine === 'elasticsearch' || engine === 'opensearch'
+                          ? '用户名（用 ApiKey 时填 apikey）'
+                          : engine === 'redis'
+                          ? 'ACL 用户名（可选，Redis 6+）'
+                          : '用户名'}
+                      </label>
                       <input
                         type="text"
+                        placeholder={
+                          engine === 'milvus'
+                            ? '例如 root（直接用 Token 时可留空）'
+                            : engine === 'qdrant' || engine === 'weaviate'
+                            ? '仅使用 API Key 时可留空'
+                            : engine === 'tencent_vectordb'
+                            ? '默认 root'
+                            : engine === 'redis'
+                            ? '传统密码模式请留空'
+                            : engine === 'tdengine'
+                            ? '默认 root'
+                            : undefined
+                        }
                         value={username}
                         onChange={(e) => setUsername(e.target.value)}
                         className="w-full rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm text-slate-100 outline-none focus:border-indigo-500"
                       />
                     </div>
                     <PasswordField
-                      label="数据库密码"
+                      label={
+                        engine === 'milvus' ||
+                        engine === 'qdrant' ||
+                        engine === 'weaviate' ||
+                        engine === 'tencent_vectordb'
+                          ? '密码 / API Key（可选）'
+                          : '数据库密码'
+                      }
                       hint={editing?.hasPassword ? '（留空则保留原密码）' : undefined}
                       saved={editing?.hasPassword}
                       value={password}
@@ -482,7 +560,19 @@ export const ConnectionModal: React.FC<Props> = ({ editing, initialEngine, onClo
                     />
                   </div>
 
-                  {(engine === 'sqlserver' || engine === 'oracle') && (
+                  {(engine === 'sqlserver' ||
+                    engine === 'oracle' ||
+                    ((engine === 'milvus' ||
+                      engine === 'clickhouse' ||
+                      engine === 'tdengine' ||
+                      engine === 'redis' ||
+                      engine === 'mongodb' ||
+                      engine === 'qdrant' ||
+                      engine === 'elasticsearch' ||
+                      engine === 'opensearch' ||
+                      engine === 'weaviate' ||
+                      engine === 'tencent_vectordb') &&
+                      sslMode !== 'disable')) && (
                     <label className="flex items-center gap-2 text-xs text-slate-300">
                       <input
                         type="checkbox"
@@ -492,6 +582,27 @@ export const ConnectionModal: React.FC<Props> = ({ editing, initialEngine, onClo
                       />
                       信任自签名服务器证书 (TrustServerCertificate)
                     </label>
+                  )}
+
+                  {engine === 'milvus' && (
+                    <div className="rounded border border-violet-500/30 bg-violet-950/25 px-3 py-2 text-[11.5px] leading-relaxed text-slate-300">
+                      通过 Milvus <span className="font-mono text-violet-300">RESTful API v2</span>（默认端口 <span className="font-mono">19530</span>）连接，支持无鉴权单机、账密认证（<span className="font-mono">username:password</span>）、API Token 以及 SSH 跳板机隧道转发。
+                    </div>
+                  )}
+                  {engine === 'clickhouse' && (
+                    <div className="rounded border border-amber-500/30 bg-amber-950/25 px-3 py-2 text-[11.5px] leading-relaxed text-slate-300">
+                      通过 ClickHouse <span className="font-mono text-amber-300">HTTP 接口</span>（默认端口 <span className="font-mono">8123</span> / HTTPS <span className="font-mono">8443</span>）连接，完整支持 SQL 工作台、数据表浏览、导出与 SSH 隧道。
+                    </div>
+                  )}
+                  {engine === 'tdengine' && (
+                    <div className="rounded border border-indigo-500/30 bg-indigo-950/25 px-3 py-2 text-[11.5px] leading-relaxed text-slate-300">
+                      通过 TDengine <span className="font-mono text-indigo-300">REST API (/rest/sql)</span>（taosAdapter 默认端口 <span className="font-mono">6041</span>，默认账密 <span className="font-mono">root / taosdata</span>）连接，自动区分超级表与子表。
+                    </div>
+                  )}
+                  {(engine === 'doris' || engine === 'starrocks') && (
+                    <div className="rounded border border-teal-500/30 bg-teal-950/25 px-3 py-2 text-[11.5px] leading-relaxed text-slate-300">
+                      通过 {ENGINE_META_MAP[engine].label} FE 的 MySQL 协议端口（默认 <span className="font-mono">9030</span>）连接，已自动启用参数插值兼容模式。
+                    </div>
                   )}
                 </>
               )}
@@ -566,27 +677,20 @@ export const ConnectionModal: React.FC<Props> = ({ editing, initialEngine, onClo
                       onChange={setSshPassword}
                     />
                   ) : (
-                    <>
-                      <div>
-                        <label className="mb-1 block text-xs text-slate-300">
-                          私钥内容 {editing?.ssh.hasPrivateKey ? '（留空则保留原私钥）' : ''}
-                        </label>
-                        <textarea
-                          rows={4}
-                          placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                          value={sshPrivateKey}
-                          onChange={(e) => setSshPrivateKey(e.target.value)}
-                          className="w-full rounded border border-slate-700 bg-slate-800 px-3 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-indigo-500"
-                        />
-                      </div>
-                      <PasswordField
-                        label="私钥口令"
-                        hint=" Passphrase（若无则留空）"
-                        saved={editing?.ssh.hasPassphrase}
-                        value={sshPassphrase}
-                        onChange={setSshPassphrase}
-                      />
-                    </>
+                    <PrivateKeyField
+                      label="SSH 私钥"
+                      hint={editing?.ssh.hasPrivateKey ? '（留空则保留原私钥）' : undefined}
+                      saved={editing?.ssh.hasPrivateKey}
+                      value={sshPrivateKey}
+                      keyPath={sshKeyPath}
+                      passphrase={sshPassphrase}
+                      onChange={(val, path) => {
+                        setSshPrivateKey(val);
+                        if (path) setSshKeyPath(path);
+                      }}
+                      onKeyPathChange={setSshKeyPath}
+                      onPassphraseChange={setSshPassphrase}
+                    />
                   )}
 
                   <div className="space-y-2 border-t border-slate-800 pt-2">

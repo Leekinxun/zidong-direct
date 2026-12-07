@@ -3,7 +3,9 @@
   "version": "0.1.5",
   "private": true,
   "description": "紫东直连 Windows 7 桌面客户端",
-  "author": "Zidong Direct contributors",
+  "author": {
+    "name": "中国科学院自动化研究所-复杂系统认知与决策重点实验室-听觉模型与认知计算团队"
+  },
   "license": "MIT",
   "main": "main.cjs",
   "scripts": {

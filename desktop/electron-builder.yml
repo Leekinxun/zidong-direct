@@ -1,6 +1,7 @@
 appId: io.github.leekinxun.zidongdirect
 productName: 紫东直连
 executableName: ZidongDirect
+copyright: Copyright © 2026 中国科学院自动化研究所-复杂系统认知与决策重点实验室-听觉模型与认知计算团队
 directories:
   output: dist
 files:
@@ -20,6 +21,7 @@ extraResources:
 win:
   icon: assets/icon.png
   target: nsis
+  legalTrademarks: 中国科学院自动化研究所-复杂系统认知与决策重点实验室-听觉模型与认知计算团队
 nsis:
   include: installer.nsh
   oneClick: true

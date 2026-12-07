@@ -17,6 +17,7 @@ import (
 	"web-db-client/internal/config"
 	"web-db-client/internal/crypto"
 	"web-db-client/internal/db"
+	"web-db-client/internal/llm"
 	"web-db-client/internal/store"
 )
 
@@ -74,10 +75,31 @@ func newHandler(cfg config.Config, cipher *crypto.Cipher, staticDir string) (htt
 		}
 	}
 
+	llmStore, err := llm.NewStore(cfg.MetaDir, cipher)
+	if err != nil {
+		return nil, nil, fmt.Errorf("init LLM store: %w", err)
+	}
+	aiSessions, err := llm.NewSessionStore(cfg.MetaDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("init AI session store: %w", err)
+	}
+	aiTimeline, err := llm.NewTimelineStore(cfg.MetaDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("init AI timeline store: %w", err)
+	}
+	apiClientStore, err := store.NewAPIClientStore(cfg.MetaDir, cipher)
+	if err != nil {
+		return nil, nil, fmt.Errorf("init API client store: %w", err)
+	}
+
 	pools := db.NewPoolManager(func(inputPath string) (string, error) {
 		return store.ResolveSQLitePath(cfg.SQLiteDir, cfg.AllowArbitrarySQLitePaths, inputPath)
 	})
-	return api.NewServer(cfg, connStore, pools, cipher, staticDir, sshHosts).Handler(), pools, nil
+	return api.NewServer(cfg, connStore, pools, cipher, staticDir, sshHosts).
+		SetLLMStore(llmStore).
+		SetAIStores(aiSessions, aiTimeline).
+		SetAPIClientStore(apiClientStore).
+		Handler(), pools, nil
 }
 
 func serve(ctx context.Context, listener net.Listener, handler http.Handler, stop <-chan struct{}) error {

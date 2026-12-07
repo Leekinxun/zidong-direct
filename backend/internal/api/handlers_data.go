@@ -21,6 +21,24 @@ func (s *Server) handleTableData(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.QueryTimeout)
 	defer cancel()
 
+	if cfg, err := s.store.Get(req.ConnectionID); err == nil && cfg.Engine == db.EngineMilvus {
+		client, mErr := s.pools.AcquireMilvus(ctx, cfg)
+		if mErr != nil {
+			writeError(w, http.StatusBadRequest, "connect_failed", mErr.Error())
+			return
+		}
+		if req.Database == "" {
+			req.Database = cfg.Database
+		}
+		res, qErr := client.QueryTableDataMilvus(ctx, req, s.cfg.MaxQueryRows)
+		if qErr != nil {
+			writeError(w, http.StatusBadRequest, "query_failed", qErr.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+
 	cfg, handle, dialect, err := s.acquireDB(ctx, req.ConnectionID, req.Database)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "connect_failed", err.Error())
@@ -48,6 +66,11 @@ func (s *Server) handleTableMutate(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.QueryTimeout)
 	defer cancel()
+
+	if cfg, err := s.store.Get(req.ConnectionID); err == nil && cfg.Engine.IsNonSQL() {
+		writeError(w, http.StatusBadRequest, "unsupported", "该引擎请使用专属工作台进行数据编辑")
+		return
+	}
 
 	cfg, handle, dialect, err := s.acquireDB(ctx, req.ConnectionID, req.Database)
 	if err != nil {
@@ -77,6 +100,11 @@ func (s *Server) handleExecuteSQL(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.QueryTimeout)
 	defer cancel()
 
+	if cfg, err := s.store.Get(req.ConnectionID); err == nil && cfg.Engine.IsNonSQL() {
+		writeError(w, http.StatusBadRequest, "unsupported", "该非关系型数据库不支持 SQL 批量执行，请打开对应工作台操作")
+		return
+	}
+
 	cfg, handle, dialect, err := s.acquireDB(ctx, req.ConnectionID, req.Database)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "connect_failed", err.Error())
@@ -95,7 +123,7 @@ func (s *Server) handleExecuteSQL(w http.ResponseWriter, r *http.Request) {
 	}
 
 	results := make([]db.QueryResult, 0, len(stmts))
-	isMySQL := cfg.Engine == db.EngineMySQL
+	isMySQL := cfg.Engine.IsMySQLLike() || cfg.Engine == db.EngineClickHouse || cfg.Engine == db.EngineTDengine
 
 	conn, err := handle.Conn(ctx)
 	if err != nil {
@@ -104,7 +132,7 @@ func (s *Server) handleExecuteSQL(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
-	if cfg.Engine == db.EnginePostgres && req.Schema != "" {
+	if cfg.Engine.IsPostgresLike() && req.Schema != "" {
 		if _, setErr := conn.ExecContext(ctx, "SET search_path TO "+dialect.QuoteIdent(req.Schema)+", public"); setErr == nil {
 			defer func() {
 				_, _ = conn.ExecContext(context.Background(), "RESET search_path")

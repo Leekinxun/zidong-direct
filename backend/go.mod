@@ -20,6 +20,9 @@ require (
 	golang.org/x/net v0.57.0
 	golang.org/x/sys v0.47.0
 	golang.org/x/text v0.41.0
+	github.com/pkg/sftp v1.13.6
+	github.com/kr/fs v0.1.0
+	go.mongodb.org/mongo-driver v1.15.1
 	modernc.org/sqlite v1.34.5
 )
 

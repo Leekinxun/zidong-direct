@@ -1,9 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Copy,
   Database,
+  Download,
   Edit3,
   Eye,
   FilePlus2,
@@ -13,6 +16,7 @@ import {
   KeyRound,
   Layers,
   Loader2,
+  PanelLeftClose,
   Plus,
   RefreshCw,
   Search,
@@ -21,11 +25,13 @@ import {
   TerminalSquare,
   Trash2,
   Unplug,
+  Upload,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { readSidebarWidth, saveSidebarWidth, SIDEBAR_WIDTH } from '../preferences';
 import type { ConnectionView, DatabaseObject, EngineCapabilities, EngineType } from '../types/db';
+import { ENGINE_CATALOG, ENGINE_META_MAP, EngineIcon } from './EngineIcon';
 import type { ObjectCategory } from './ObjectBrowserPane';
 
 export interface SelectedTreeContext {
@@ -52,9 +58,11 @@ interface Props {
   onOpenQuery: (conn: ConnectionView, database: string, schema: string, initialSql?: string) => void;
   onOpenSSHTerminal?: (conn: ConnectionView) => void;
   onSaveSSHHost?: (conn: ConnectionView) => Promise<void>;
+  onOpenImportExport?: (mode: 'import' | 'export', ctx: SelectedTreeContext, table?: string) => void;
   refreshSignal?: number;
   sshSection?: React.ReactNode;
   sshFirst?: boolean;
+  onToggleCollapse?: () => void;
 }
 
 type TreeContextMenu =
@@ -69,16 +77,12 @@ type TreeContextMenu =
       database: string;
       schema: string;
       object: DatabaseObject;
-    };
+    }
+  | { x: number; y: number; kind: 'blank' };
 
-const ENGINE_BADGES: Record<EngineType, { label: string; cls: string }> = {
-  mysql: { label: 'MySQL', cls: 'bg-accent/20 text-icon-cyan border-accent/35' },
-  postgres: { label: 'PG', cls: 'bg-icon-purple/25 text-icon-lavender border-icon-purple/40' },
-  sqlite: { label: 'SQLite', cls: 'bg-icon-green/20 text-icon-mint border-icon-green/35' },
-  sqlserver: { label: 'MSSQL', cls: 'bg-icon-orange/20 text-icon-amber border-icon-orange/35' },
-  oracle: { label: 'Oracle', cls: 'bg-danger/20 text-icon-red border-danger/35' },
-  dameng: { label: '达梦', cls: 'bg-icon-teal/20 text-icon-aqua border-icon-teal/35' },
-};
+const ENGINE_BADGES: Record<EngineType, { label: string; cls: string }> = Object.fromEntries(
+  ENGINE_CATALOG.map((item) => [item.engine, { label: item.shortLabel, cls: item.badgeCls }]),
+) as Record<EngineType, { label: string; cls: string }>;
 
 export const SidebarTree: React.FC<Props> = ({
   connections,
@@ -98,14 +102,19 @@ export const SidebarTree: React.FC<Props> = ({
   onOpenQuery,
   onOpenSSHTerminal,
   onSaveSSHHost,
+  onOpenImportExport,
   refreshSignal = 0,
   sshSection,
   sshFirst = false,
+  onToggleCollapse,
 }) => {
   const [expandedConns, setExpandedConns] = useState<Record<string, boolean>>({});
   const [expandedDBs, setExpandedDBs] = useState<Record<string, boolean>>({});
   const [expandedSchemas, setExpandedSchemas] = useState<Record<string, boolean>>({});
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [showEngineSubmenu, setShowEngineSubmenu] = useState(false);
+  const [newMenuPos, setNewMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const newBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const [databasesByConn, setDatabasesByConn] = useState<Record<string, string[]>>({});
   const [schemasByDB, setSchemasByDB] = useState<Record<string, string[]>>({});
@@ -123,23 +132,35 @@ export const SidebarTree: React.FC<Props> = ({
     const startX = e.clientX;
     const startWidth = sidebarWidth;
     let latestWidth = startWidth;
+    let shouldCollapse = false;
     setResizing(true);
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
 
     const onMouseMove = (moveEvt: MouseEvent) => {
-      const width = Math.round(startWidth + moveEvt.clientX - startX);
-      latestWidth = Math.max(SIDEBAR_WIDTH.min, Math.min(SIDEBAR_WIDTH.max, width));
-      setSidebarWidth(latestWidth);
+      const rawWidth = startWidth + moveEvt.clientX - startX;
+      if (rawWidth < 120) {
+        shouldCollapse = true;
+        setSidebarWidth(120);
+      } else {
+        shouldCollapse = false;
+        latestWidth = Math.max(SIDEBAR_WIDTH.min, Math.min(SIDEBAR_WIDTH.max, rawWidth));
+        setSidebarWidth(latestWidth);
+      }
     };
 
     const onMouseUp = () => {
-      if (latestWidth !== startWidth) saveSidebarWidth(latestWidth);
       setResizing(false);
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
+
+      if (shouldCollapse) {
+        onToggleCollapse?.();
+      } else if (latestWidth !== startWidth) {
+        saveSidebarWidth(latestWidth);
+      }
     };
 
     window.addEventListener('mousemove', onMouseMove);
@@ -147,9 +168,20 @@ export const SidebarTree: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    const close = () => setContextMenu(null);
+    const close = () => {
+      setContextMenu(null);
+      setShowEngineSubmenu(false);
+      setNewMenuPos(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
     window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
   }, []);
 
   useEffect(() => {
@@ -280,12 +312,25 @@ export const SidebarTree: React.FC<Props> = ({
 
   const buildSelectSql = (conn: ConnectionView, sch: string, tbl: string) => {
     const q = (ident: string) => {
-      if (conn.engine === 'mysql') return '`' + ident.replace(/`/g, '``') + '`';
+      if (
+        conn.engine === 'mysql' ||
+        conn.engine === 'mariadb' ||
+        conn.engine === 'doris' ||
+        conn.engine === 'starrocks' ||
+        conn.engine === 'clickhouse' ||
+        conn.engine === 'tdengine'
+      ) {
+        return '`' + ident.replace(/`/g, '``') + '`';
+      }
       if (conn.engine === 'sqlserver') return '[' + ident.replace(/]/g, ']]') + ']';
       return '"' + ident.replace(/"/g, '""') + '"';
     };
     const target =
-      conn.engine === 'postgres' || conn.engine === 'sqlserver' || conn.engine === 'oracle' || conn.engine === 'dameng'
+      conn.engine === 'postgres' ||
+      conn.engine === 'kingbase' ||
+      conn.engine === 'sqlserver' ||
+      conn.engine === 'oracle' ||
+      conn.engine === 'dameng'
         ? sch
           ? `${q(sch)}.${q(tbl)}`
           : q(tbl)
@@ -304,7 +349,14 @@ export const SidebarTree: React.FC<Props> = ({
   ) => {
     const q = searchFilter.trim().toLowerCase();
     const filtered = q ? objs.filter((o) => o.name.toLowerCase().includes(q)) : objs;
-    const tables = filtered.filter((o) => o.type === 'TABLE');
+    const isMilvus = conn.engine === 'milvus';
+    const isMongo = conn.engine === 'mongodb';
+    const isSearchEngine = conn.engine === 'elasticsearch' || conn.engine === 'opensearch';
+    const isUnifiedVector =
+      conn.engine === 'qdrant' || conn.engine === 'weaviate' || conn.engine === 'tencent_vectordb';
+    const isCollectionEngine = isMilvus || isMongo || isSearchEngine || isUnifiedVector;
+    const groupLabel = isSearchEngine ? '索引' : isCollectionEngine ? '集合' : '表';
+    const tables = filtered.filter((o) => o.type === 'TABLE' || o.type === 'COLLECTION' || o.type === 'KEYSPACE');
     const views = filtered.filter((o) => o.type === 'VIEW' || o.type === 'MATERIALIZED VIEW');
 
     const tablesGroupKey = `${parentKey}:tables`;
@@ -336,14 +388,14 @@ export const SidebarTree: React.FC<Props> = ({
                 <ChevronRight className="h-3.5 w-3.5 shrink-0 text-content-muted" />
               )}
               <Table2 className="h-4 w-4 shrink-0 text-icon-cyan" />
-              <span className="font-medium">表</span>
+              <span className="font-medium">{groupLabel}</span>
               <span className="text-[11.5px] text-content-hint">({tables.length})</span>
             </button>
             <button
               type="button"
               onClick={() => onDesignTable(conn, dbName, effectiveSch, '', 'create')}
               className="hidden rounded p-1 text-content-muted hover:bg-interaction/[0.1] hover:text-strong group-hover:block"
-              title="新建表"
+              title={`新建${groupLabel}`}
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
@@ -352,7 +404,7 @@ export const SidebarTree: React.FC<Props> = ({
           {isTablesOpen && (
             <div className="mt-1 space-y-1 pl-3.5">
               {tables.length === 0 ? (
-                <div className="py-1.5 pl-4 text-xs text-content-subtle">（无表）</div>
+                <div className="py-1.5 pl-4 text-xs text-content-subtle">{`（无${groupLabel}）`}</div>
               ) : (
                 tables.map((obj) => {
                   const isObjSelected =
@@ -386,30 +438,50 @@ export const SidebarTree: React.FC<Props> = ({
                           ? 'bg-accent font-medium text-on-accent shadow-sm'
                           : 'text-content-row hover:bg-interaction/[0.07]'
                       }`}
-                      title={`点击打开 ${obj.name} 数据表，右键更多操作`}
+                      title={
+                        isCollectionEngine
+                          ? `点击打开集合 ${obj.name}${obj.engine ? ` (${obj.engine})` : ''}`
+                          : `点击打开 ${obj.name} 数据表，右键更多操作`
+                      }
                     >
                       <div className="flex min-w-0 flex-1 items-center gap-2">
                         <Table2
                           className={`h-4 w-4 shrink-0 ${
-                            isObjSelected ? 'text-on-accent' : 'text-icon-cyan'
+                            isObjSelected
+                              ? 'text-on-accent'
+                              : isMilvus
+                              ? 'text-violet-400'
+                              : isMongo
+                              ? 'text-emerald-400'
+                              : 'text-icon-cyan'
                           }`}
                         />
                         <span className="truncate font-mono text-[13.5px] leading-snug">{obj.name}</span>
+                        {isMilvus && obj.engine && (
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              obj.engine === 'Loaded' ? 'bg-emerald-400' : 'bg-slate-500'
+                            }`}
+                            title={obj.engine === 'Loaded' ? '已加载到内存 (Loaded)' : `状态：${obj.engine}`}
+                          />
+                        )}
                       </div>
-                      <div className="hidden items-center gap-0.5 group-hover:flex" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          onClick={() => onDesignTable(conn, dbName, obj.schema || effectiveSch, obj.name, 'alter')}
-                          className={`rounded p-1 ${
-                            isObjSelected
-                              ? 'text-on-accent/80 hover:bg-white/20 hover:text-on-accent'
-                              : 'text-content-muted hover:bg-interaction/[0.12] hover:text-strong'
-                          }`}
-                          title="设计表结构"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                      {!isCollectionEngine && (
+                        <div className="hidden items-center gap-0.5 group-hover:flex" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() => onDesignTable(conn, dbName, obj.schema || effectiveSch, obj.name, 'alter')}
+                            className={`rounded p-1 ${
+                              isObjSelected
+                                ? 'text-on-accent/80 hover:bg-white/20 hover:text-on-accent'
+                                : 'text-content-muted hover:bg-interaction/[0.12] hover:text-strong'
+                            }`}
+                            title="设计表结构"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })
@@ -510,15 +582,43 @@ export const SidebarTree: React.FC<Props> = ({
       {/* macOS Sidebar Header */}
       <div className="flex items-center justify-between border-b border-interaction/[0.06] px-3.5 py-2.5">
         <span className="text-[12.5px] font-semibold tracking-wide text-content-caption">数据库连接</span>
-        <button
-          type="button"
-          onClick={() => onNewConnection()}
-          className="apple-btn-secondary px-2.5 py-1 text-[12px]"
-          title="新建数据库连接"
-        >
-          <Plus className="h-3.5 w-3.5 text-icon-blue" />
-          新建
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            ref={newBtnRef}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (newMenuPos) {
+                setNewMenuPos(null);
+                return;
+              }
+              const rect = newBtnRef.current?.getBoundingClientRect();
+              if (rect) {
+                const top = Math.min(rect.bottom + 6, Math.max(12, window.innerHeight - 500));
+                const left = Math.min(rect.left, Math.max(12, window.innerWidth - 220));
+                setNewMenuPos({ top, left });
+              } else {
+                onNewConnection();
+              }
+            }}
+            className="apple-btn-secondary px-2.5 py-1 text-[12px]"
+            title="选择数据库类型并新建连接（也可在下方空白处右键打开级联菜单）"
+          >
+            <Plus className="h-3.5 w-3.5 text-icon-blue" />
+            新建
+          </button>
+          {onToggleCollapse && (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              aria-label="收起数据库侧边栏"
+              title="收起侧边栏 (Ctrl+B)"
+              className="rounded p-1 text-content-muted hover:bg-interaction/[0.1] hover:text-strong"
+            >
+              <PanelLeftClose className="h-4 w-4" />
+            </button>
+          )}
+        </div>
       </div>
 
       {treeError && (
@@ -531,7 +631,13 @@ export const SidebarTree: React.FC<Props> = ({
       )}
 
       {/* Tree Content */}
-      <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2">
+      <div
+        className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setContextMenu({ x: e.clientX, y: e.clientY, kind: 'blank' });
+        }}
+      >
         {connections.length === 0 ? (
           <div className="p-5 text-center text-xs text-content-subtle">
             暂无数据库连接，请点击右上角「新建」
@@ -581,8 +687,9 @@ export const SidebarTree: React.FC<Props> = ({
                       }`}
                     />
 
-                    <span className={`shrink-0 rounded-[5px] border px-1.5 py-0.5 text-[11px] font-semibold ${badge.cls}`}>
-                      {badge.label}
+                    <EngineIcon engine={conn.engine} className="h-4 w-4 shrink-0" />
+                    <span className={`shrink-0 rounded-[5px] border px-1.5 py-0.5 text-[10.5px] font-semibold ${badge?.cls || ''}`}>
+                      {badge?.label || ENGINE_META_MAP[conn.engine]?.shortLabel || conn.engine}
                     </span>
                     {conn.ssh.enabled && (
                       <span title="已启用 SSH 隧道">
@@ -651,7 +758,14 @@ export const SidebarTree: React.FC<Props> = ({
                       return (
                         <div key={dbName}>
                           <div
-                            onClick={() => void toggleDatabase(conn, dbName)}
+                            onClick={() => {
+                              if (conn.engine === 'redis') {
+                                onSelectContext({ connection: conn, database: dbName, schema: '' });
+                                onOpenTableData(conn, dbName, '', 'keys');
+                                return;
+                              }
+                              void toggleDatabase(conn, dbName);
+                            }}
                             onContextMenu={(e) => {
                               e.preventDefault();
                               e.stopPropagation();
@@ -843,41 +957,137 @@ export const SidebarTree: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* macOS Frosted Context Menu */}
-      {contextMenu && (
-        <div
-          style={{
-            top: Math.min(contextMenu.y, window.innerHeight - 250),
-            left: Math.min(contextMenu.x, window.innerWidth - 210),
-          }}
-          onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-52 rounded-xl border border-interaction/[0.12] bg-surface-menu/95 p-1 text-xs text-content shadow-2xl backdrop-blur-2xl"
-        >
-          {contextMenu.kind === 'conn' && (
-            <>
-              <div className="border-b border-interaction/[0.08] px-2.5 py-1 font-medium text-content-muted truncate">
-                {contextMenu.conn.name}
-              </div>
+      {/* Header "+ 新建" Engine Picker Portal Menu */}
+      {newMenuPos &&
+        createPortal(
+          <div
+            style={{ top: newMenuPos.top, left: newMenuPos.left }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-[9999] max-h-[82vh] w-52 overflow-y-auto rounded-xl border border-interaction/[0.14] bg-surface-menu/95 p-1.5 text-[12.5px] text-content shadow-2xl backdrop-blur-2xl"
+          >
+            <div className="mb-1 border-b border-interaction/[0.08] px-2.5 py-1 text-[11px] font-medium text-content-muted">
+              新建数据库连接 ({ENGINE_CATALOG.length})
+            </div>
+            {ENGINE_CATALOG.map((item) => (
               <button
+                key={item.engine}
                 type="button"
                 onClick={() => {
-                  const c = contextMenu.conn;
-                  setContextMenu(null);
-                  void toggleConn(c);
+                  setNewMenuPos(null);
+                  onNewConnection(item.engine);
                 }}
-                className="theme-menu-item flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent hover:text-on-accent"
+                className="theme-menu-item flex w-full items-center gap-2.5 rounded-[7px] px-2.5 py-1.5 text-left transition-colors hover:bg-accent hover:text-on-accent"
               >
-                <FolderOpen className="h-3.5 w-3.5 text-icon-green" />
-                {expandedConns[contextMenu.conn.id] ? '收起连接' : '打开连接'}
+                <EngineIcon engine={item.engine} className="h-4 w-4 shrink-0" />
+                <span className="flex-1 truncate font-medium">{item.label}</span>
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const c = contextMenu.conn;
-                  setContextMenu(null);
-                  onOpenQuery(c, c.database || databasesByConn[c.id]?.[0] || '', '');
-                }}
-                className="theme-menu-item flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent hover:text-on-accent"
+            ))}
+          </div>,
+          document.body,
+        )}
+
+      {/* HexHub-Style Frosted Right-Click Context Menu with Cascading Engine Submenu */}
+      {contextMenu &&
+        createPortal(
+          (() => {
+            const menuWidth = 208;
+            const submenuWidth = 204;
+            const menuLeft = Math.min(contextMenu.x, Math.max(8, window.innerWidth - menuWidth - 8));
+            const menuTop = Math.min(contextMenu.y, Math.max(8, window.innerHeight - 280));
+            const flipSubmenuLeft = menuLeft + menuWidth + submenuWidth + 16 > window.innerWidth;
+            const submenuLeft = flipSubmenuLeft
+              ? Math.max(8, menuLeft - submenuWidth - 4)
+              : menuLeft + menuWidth - 2;
+            const estimatedSubmenuHeight = Math.min(window.innerHeight - 24, ENGINE_CATALOG.length * 32 + 20);
+            const submenuTop = Math.max(12, Math.min(menuTop, window.innerHeight - estimatedSubmenuHeight - 12));
+
+            const renderCascadingNewDbItem = () => (
+              <div
+                onMouseEnter={() => setShowEngineSubmenu(true)}
+                className="relative"
+              >
+                <button
+                  type="button"
+                  onClick={() => setShowEngineSubmenu((v) => !v)}
+                  className={`theme-menu-item flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left transition-colors ${
+                    showEngineSubmenu
+                      ? 'bg-accent text-on-accent'
+                      : 'hover:bg-accent hover:text-on-accent'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Plus className="h-3.5 w-3.5 shrink-0" />
+                    <span>新建数据库连接</span>
+                  </span>
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                </button>
+              </div>
+            );
+
+            return (
+              <>
+                <div
+                  style={{ top: menuTop, left: menuLeft, width: menuWidth }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="fixed z-[9998] rounded-xl border border-interaction/[0.14] bg-surface-menu/95 p-1 text-xs text-content shadow-2xl backdrop-blur-2xl"
+                >
+                  {contextMenu.kind === 'blank' && (
+                    <>
+                      <div className="border-b border-interaction/[0.08] px-2.5 py-1 font-medium text-content-muted">
+                        操作
+                      </div>
+                      {renderCascadingNewDbItem()}
+                      <button
+                        type="button"
+                        onMouseEnter={() => setShowEngineSubmenu(false)}
+                        onClick={() => {
+                          setContextMenu(null);
+                          setShowEngineSubmenu(false);
+                          setExpandedConns({});
+                        }}
+                        className="theme-menu-item flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent hover:text-on-accent"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5 text-content-muted" />
+                        全部折叠
+                      </button>
+                    </>
+                  )}
+
+                  {contextMenu.kind === 'conn' && (
+                    <>
+                      <div className="border-b border-interaction/[0.08] px-2.5 py-1 font-medium text-content-muted truncate">
+                        {contextMenu.conn.name}
+                      </div>
+                      {renderCascadingNewDbItem()}
+                      <div className="my-1 border-t border-interaction/[0.08]" />
+                      <button
+                        type="button"
+                        onMouseEnter={() => setShowEngineSubmenu(false)}
+                        onClick={() => {
+                          const c = contextMenu.conn;
+                          setContextMenu(null);
+                          setShowEngineSubmenu(false);
+                          void toggleConn(c);
+                        }}
+                        className="theme-menu-item flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent hover:text-on-accent"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5 text-icon-green" />
+                        {expandedConns[contextMenu.conn.id] ? '收起连接' : '打开连接'}
+                      </button>
+                      <button
+                        type="button"
+                        onMouseEnter={() => setShowEngineSubmenu(false)}
+                        onClick={() => {
+                          const c = contextMenu.conn;
+                          setContextMenu(null);
+                          setShowEngineSubmenu(false);
+                          if (c.engine === 'redis') {
+                            onOpenTableData(c, c.database || 'db0', '', 'keys');
+                          } else {
+                            onOpenQuery(c, c.database || databasesByConn[c.id]?.[0] || '', '');
+                          }
+                        }}
+                        className="theme-menu-item flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent hover:text-on-accent"
               >
                 <Terminal className="h-3.5 w-3.5 text-icon-green" />
                 新建 SQL 查询
@@ -1015,6 +1225,30 @@ export const SidebarTree: React.FC<Props> = ({
                 onClick={() => {
                   const { conn, database: dbName } = contextMenu;
                   setContextMenu(null);
+                  onOpenImportExport?.('import', { connection: conn, database: dbName, schema: '' });
+                }}
+                className="theme-menu-item flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent hover:text-on-accent"
+              >
+                <Upload className="h-3.5 w-3.5 text-icon-purple" />
+                导入向导...
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const { conn, database: dbName } = contextMenu;
+                  setContextMenu(null);
+                  onOpenImportExport?.('export', { connection: conn, database: dbName, schema: '' });
+                }}
+                className="theme-menu-item flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent hover:text-on-accent"
+              >
+                <Download className="h-3.5 w-3.5 text-icon-green" />
+                导出向导...
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const { conn, database: dbName } = contextMenu;
+                  setContextMenu(null);
                   void toggleDatabase(conn, dbName, true);
                 }}
                 className="theme-menu-item flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent hover:text-on-accent"
@@ -1071,6 +1305,30 @@ export const SidebarTree: React.FC<Props> = ({
                 onClick={() => {
                   const { conn, database: dbName, schema: sch } = contextMenu;
                   setContextMenu(null);
+                  onOpenImportExport?.('import', { connection: conn, database: dbName, schema: sch });
+                }}
+                className="theme-menu-item flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent hover:text-on-accent"
+              >
+                <Upload className="h-3.5 w-3.5 text-icon-purple" />
+                导入向导...
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const { conn, database: dbName, schema: sch } = contextMenu;
+                  setContextMenu(null);
+                  onOpenImportExport?.('export', { connection: conn, database: dbName, schema: sch });
+                }}
+                className="theme-menu-item flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent hover:text-on-accent"
+              >
+                <Download className="h-3.5 w-3.5 text-icon-green" />
+                导出向导...
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const { conn, database: dbName, schema: sch } = contextMenu;
+                  setContextMenu(null);
                   void toggleSchema(conn, dbName, sch, true);
                 }}
                 className="theme-menu-item flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent hover:text-on-accent"
@@ -1118,18 +1376,44 @@ export const SidebarTree: React.FC<Props> = ({
                 打开表数据
               </button>
               {contextMenu.object.type === 'TABLE' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const { conn, database: dbName, schema: sch, object: obj } = contextMenu;
-                    setContextMenu(null);
-                    onDesignTable(conn, dbName, sch, obj.name, 'alter');
-                  }}
-                  className="theme-menu-item flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent hover:text-on-accent"
-                >
-                  <Edit3 className="h-3.5 w-3.5 text-icon-orange" />
-                  设计表结构
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const { conn, database: dbName, schema: sch, object: obj } = contextMenu;
+                      setContextMenu(null);
+                      onDesignTable(conn, dbName, sch, obj.name, 'alter');
+                    }}
+                    className="theme-menu-item flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent hover:text-on-accent"
+                  >
+                    <Edit3 className="h-3.5 w-3.5 text-icon-orange" />
+                    设计表结构
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const { conn, database: dbName, schema: sch, object: obj } = contextMenu;
+                      setContextMenu(null);
+                      onOpenImportExport?.('export', { connection: conn, database: dbName, schema: sch }, obj.name);
+                    }}
+                    className="theme-menu-item flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent hover:text-on-accent"
+                  >
+                    <Download className="h-3.5 w-3.5 text-icon-green" />
+                    导出表数据...
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const { conn, database: dbName, schema: sch, object: obj } = contextMenu;
+                      setContextMenu(null);
+                      onOpenImportExport?.('import', { connection: conn, database: dbName, schema: sch }, obj.name);
+                    }}
+                    className="theme-menu-item flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent hover:text-on-accent"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-icon-purple" />
+                    导入数据到表...
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -1156,10 +1440,40 @@ export const SidebarTree: React.FC<Props> = ({
               </button>
             </>
           )}
-        </div>
-      )}
+                </div>
 
-      {/* Right Edge Drag Resize Handle */}
+                {/* Cascading Submenu for all 15 Database Engines (HexHub style) */}
+                {showEngineSubmenu && (contextMenu.kind === 'blank' || contextMenu.kind === 'conn') && (
+                  <div
+                    style={{ top: submenuTop, left: submenuLeft, width: submenuWidth }}
+                    onClick={(e) => e.stopPropagation()}
+                    onMouseEnter={() => setShowEngineSubmenu(true)}
+                    className="fixed z-[9999] max-h-[85vh] overflow-y-auto rounded-xl border border-interaction/[0.14] bg-surface-menu/95 p-1.5 text-[12.5px] text-content shadow-2xl backdrop-blur-2xl"
+                  >
+                    {ENGINE_CATALOG.map((item) => (
+                      <button
+                        key={item.engine}
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          setShowEngineSubmenu(false);
+                          onNewConnection(item.engine);
+                        }}
+                        className="theme-menu-item flex w-full items-center gap-2.5 rounded-[7px] px-2.5 py-1.5 text-left transition-colors hover:bg-accent hover:text-on-accent"
+                      >
+                        <EngineIcon engine={item.engine} className="h-4 w-4 shrink-0" />
+                        <span className="flex-1 truncate font-medium">{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            );
+          })(),
+          document.body,
+        )}
+
+      {/* Right Edge Drag Resize Handle with Middle Fold Button */}
       <div
         onMouseDown={startResize}
         onDoubleClick={() => {
@@ -1167,10 +1481,24 @@ export const SidebarTree: React.FC<Props> = ({
           saveSidebarWidth(SIDEBAR_WIDTH.initial);
         }}
         title="左右拖动调整侧边栏宽度（双击恢复默认宽度）"
-        className={`absolute -right-1 top-0 z-30 h-full w-2 cursor-col-resize transition-colors ${
-          resizing ? 'bg-accent/70' : 'hover:bg-accent/50'
+        className={`group absolute -right-1.5 top-0 z-30 flex h-full w-3 cursor-col-resize items-center justify-center transition-colors ${
+          resizing ? 'bg-accent/60' : 'hover:bg-accent/40'
         }`}
-      />
+      >
+        {onToggleCollapse && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCollapse();
+            }}
+            title="收起数据库侧边栏 (Ctrl+B)"
+            className="flex h-10 w-3 items-center justify-center rounded-r border border-l-0 border-interaction/[0.18] bg-surface-panel/90 text-content-muted shadow-xs hover:w-4 hover:bg-surface-popup hover:text-strong transition-all"
+          >
+            <ChevronLeft className="h-3 w-3" />
+          </button>
+        )}
+      </div>
     </aside>
   );
 };

@@ -76,6 +76,10 @@ export const DataGridTab: React.FC<Props> = ({
   const [pendingInserts, setPendingInserts] = useState<Array<Record<string, unknown>>>([]);
   const [editingCell, setEditingCell] = useState<EditingCell | null>(null);
   const [selectedCell, setSelectedCell] = useState<SelectedCellCoord | null>(null);
+  const [selectedRows, setSelectedRows] = useState<Set<number>>(() => new Set());
+  const [rowContextMenu, setRowContextMenu] = useState<{ x: number; y: number; rowIdx: number; colIdx: number } | null>(null);
+  const lastClickedRowRef = useRef<number | null>(null);
+  const selectAllRef = useRef<HTMLInputElement | null>(null);
   const [ioModal, setIoModal] = useState<'export' | 'import' | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const [fontSize, adjustFontSize] = useDatabaseFontSize();
@@ -102,6 +106,8 @@ export const DataGridTab: React.FC<Props> = ({
       setPendingInserts([]);
       setEditingCell(null);
       setSelectedCell(null);
+      setSelectedRows(new Set());
+      lastClickedRowRef.current = null;
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '加载表数据失败');
     } finally {
@@ -112,6 +118,54 @@ export const DataGridTab: React.FC<Props> = ({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!rowContextMenu) return;
+    const close = () => setRowContextMenu(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [rowContextMenu]);
+
+  const totalLoadedRows = result?.rows.length ?? 0;
+  const allRowsSelected = totalLoadedRows > 0 && selectedRows.size === totalLoadedRows;
+  const someRowsSelected = selectedRows.size > 0 && selectedRows.size < totalLoadedRows;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someRowsSelected;
+    }
+  }, [someRowsSelected]);
+
+  const toggleSelectAllRows = () => {
+    if (!result || result.rows.length === 0) return;
+    if (allRowsSelected) {
+      setSelectedRows(new Set());
+    } else {
+      const all = new Set<number>();
+      for (let i = 0; i < result.rows.length; i++) all.add(i);
+      setSelectedRows(all);
+    }
+  };
+
+  const toggleRowSelection = (rowIdx: number, shiftKey = false) => {
+    setSelectedRows((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && lastClickedRowRef.current !== null) {
+        const start = Math.min(lastClickedRowRef.current, rowIdx);
+        const end = Math.max(lastClickedRowRef.current, rowIdx);
+        const shouldSelect = !prev.has(rowIdx);
+        for (let i = start; i <= end; i++) {
+          if (shouldSelect) next.add(i);
+          else next.delete(i);
+        }
+      } else {
+        if (next.has(rowIdx)) next.delete(rowIdx);
+        else next.add(rowIdx);
+      }
+      return next;
+    });
+    lastClickedRowRef.current = rowIdx;
+  };
 
   const pendingCount = useMemo(() => {
     return Object.keys(pendingUpdates).length + Object.keys(pendingDeletes).length + pendingInserts.length;
@@ -157,14 +211,64 @@ export const DataGridTab: React.FC<Props> = ({
   };
 
   const handleToggleDeleteSelectedRow = () => {
-    if (!selectedCell) return;
-    const rowIdx = selectedCell.rowIdx;
+    const targetIndices =
+      selectedRows.size > 0
+        ? Array.from(selectedRows)
+        : selectedCell
+        ? [selectedCell.rowIdx]
+        : [];
+    if (targetIndices.length === 0) return;
     setPendingDeletes((prev) => {
       const next = { ...prev };
-      if (next[rowIdx]) delete next[rowIdx];
-      else next[rowIdx] = true;
+      const allMarked = targetIndices.every((idx) => Boolean(next[idx]));
+      for (const idx of targetIndices) {
+        if (allMarked) delete next[idx];
+        else next[idx] = true;
+      }
       return next;
     });
+  };
+
+  const handleBatchDeleteNow = async (indices?: number[]) => {
+    if (!result) return;
+    const targetIndices = (indices && indices.length > 0 ? indices : Array.from(selectedRows)).filter(
+      (idx) => idx >= 0 && idx < result.rows.length,
+    );
+    if (targetIndices.length === 0) return;
+
+    const noPkWarn =
+      !result.primaryKeys || result.primaryKeys.length === 0
+        ? '\n注意：当前表未检测到主键，将按行内各列值匹配删除。'
+        : '';
+    if (!window.confirm(`确定要立即删除选中的 ${targetIndices.length} 条记录吗？此操作不可撤销。${noPkWarn}`)) {
+      return;
+    }
+
+    const mutations: RowMutation[] = targetIndices.map((rowIdx) => ({
+      type: 'delete',
+      keys: buildRowKeys(result.rows[rowIdx]),
+    }));
+
+    setSaving(true);
+    setError('');
+    setStatusMsg('');
+    try {
+      const res = await api.mutateTableRows({
+        connectionId,
+        database,
+        schema,
+        table,
+        mutations,
+      });
+      setStatusMsg(
+        `批量删除成功：共删除 ${res.affectedRows} 行` + (res.warning ? `（${res.warning}）` : ''),
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '批量删除失败');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const startEditExisting = (rowIdx: number, colIdx: number) => {
@@ -318,12 +422,25 @@ export const DataGridTab: React.FC<Props> = ({
 
   const buildSelectSqlText = () => {
     const q = (ident: string) => {
-      if (engine === 'mysql') return '`' + ident.replace(/`/g, '``') + '`';
+      if (
+        engine === 'mysql' ||
+        engine === 'mariadb' ||
+        engine === 'doris' ||
+        engine === 'starrocks' ||
+        engine === 'clickhouse' ||
+        engine === 'tdengine'
+      ) {
+        return '`' + ident.replace(/`/g, '``') + '`';
+      }
       if (engine === 'sqlserver') return '[' + ident.replace(/]/g, ']]') + ']';
       return '"' + ident.replace(/"/g, '""') + '"';
     };
     const target =
-      engine === 'postgres' || engine === 'sqlserver' || engine === 'oracle' || engine === 'dameng'
+      engine === 'postgres' ||
+      engine === 'kingbase' ||
+      engine === 'sqlserver' ||
+      engine === 'oracle' ||
+      engine === 'dameng'
         ? schema
           ? `${q(schema)}.${q(table)}`
           : q(table)
@@ -366,6 +483,39 @@ export const DataGridTab: React.FC<Props> = ({
             <Code2 className="h-3.5 w-3.5" />
             SQL 预览
           </button>
+
+          {selectedRows.size > 0 && (
+            <div className="flex items-center gap-1.5 pl-1">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleBatchDeleteNow()}
+                className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-500 disabled:opacity-50 transition-colors"
+                title="立即从数据库删除所有勾选的记录"
+              >
+                {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                删除选中 ({selectedRows.size})
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleToggleDeleteSelectedRow}
+                className="apple-btn-secondary"
+                title="将勾选行标记为待删除，稍后与其他修改一并应用"
+              >
+                <Minus className="h-3.5 w-3.5 text-rose-400" />
+                标记删除
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedRows(new Set())}
+                className="apple-btn-secondary"
+                title="清空当前勾选"
+              >
+                取消选择
+              </button>
+            </div>
+          )}
 
           {pendingCount > 0 && (
             <div className="flex items-center gap-1.5 pl-1">
@@ -552,7 +702,19 @@ export const DataGridTab: React.FC<Props> = ({
           <table className="w-full border-collapse text-left" style={{ fontSize }}>
             <thead className="sticky top-0 z-10 bg-slate-900">
               <tr>
-                <th className="w-14 border-b border-r border-slate-800 px-2.5 py-2.5 text-center font-mono text-[0.85em] text-slate-500">
+                <th className="w-10 border-b border-r border-slate-800 px-2 py-2.5 text-center">
+                  <input
+                    ref={selectAllRef}
+                    type="checkbox"
+                    checked={allRowsSelected}
+                    disabled={totalLoadedRows === 0}
+                    onChange={toggleSelectAllRows}
+                    aria-label="全选当前页"
+                    title={allRowsSelected ? '取消全选当前页' : '全选当前页（支持按住 Shift 区间多选）'}
+                    className="h-3.5 w-3.5 cursor-pointer accent-indigo-500 align-middle"
+                  />
+                </th>
+                <th className="w-12 border-b border-r border-slate-800 px-2 py-2.5 text-center font-mono text-[0.85em] text-slate-500">
                   #
                 </th>
                 {result.columns.map((col) => {
@@ -588,7 +750,10 @@ export const DataGridTab: React.FC<Props> = ({
               {/* Pending inserts */}
               {pendingInserts.map((insRow, insIdx) => (
                 <tr key={`ins-${insIdx}`} className="bg-emerald-950/35">
-                  <td className="border-b border-r border-slate-800 px-2.5 py-2 text-center">
+                  <td className="border-b border-r border-slate-800 px-2 py-2 text-center text-[10px] font-semibold text-emerald-400">
+                    NEW
+                  </td>
+                  <td className="border-b border-r border-slate-800 px-2 py-2 text-center">
                     <button
                       type="button"
                       onClick={() => setPendingInserts((prev) => prev.filter((_, i) => i !== insIdx))}
@@ -652,6 +817,7 @@ export const DataGridTab: React.FC<Props> = ({
               {/* Existing rows */}
               {result.rows.map((row, rowIdx) => {
                 const isDeleted = !!pendingDeletes[rowIdx];
+                const isRowChecked = selectedRows.has(rowIdx);
                 const isRowSelected = selectedCell?.rowIdx === rowIdx;
                 return (
                   <tr
@@ -659,6 +825,8 @@ export const DataGridTab: React.FC<Props> = ({
                     className={
                       isDeleted
                         ? 'bg-rose-950/50 line-through opacity-65'
+                        : isRowChecked
+                        ? 'bg-indigo-500/15 hover:bg-indigo-500/20'
                         : isRowSelected
                         ? 'bg-indigo-950/40'
                         : rowIdx % 2 === 1
@@ -667,8 +835,39 @@ export const DataGridTab: React.FC<Props> = ({
                     }
                   >
                     <td
-                      onClick={() => setSelectedCell({ rowIdx, colIdx: 0 })}
-                      className="cursor-pointer border-b border-r border-slate-800/80 px-2.5 py-2 text-center font-mono text-[0.85em] text-slate-500"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleRowSelection(rowIdx, e.shiftKey);
+                      }}
+                      className="cursor-pointer border-b border-r border-slate-800/80 px-2 py-2 text-center"
+                      title="勾选此行（按住 Shift 点击可区间多选）"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isRowChecked}
+                        onChange={() => {}}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleRowSelection(rowIdx, e.shiftKey);
+                        }}
+                        aria-label={`选择第 ${(page - 1) * pageSize + rowIdx + 1} 行`}
+                        className="h-3.5 w-3.5 cursor-pointer accent-indigo-500 align-middle"
+                      />
+                    </td>
+                    <td
+                      onClick={(e) => {
+                        setSelectedCell({ rowIdx, colIdx: 0 });
+                        if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                          toggleRowSelection(rowIdx, e.shiftKey);
+                        }
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setSelectedCell({ rowIdx, colIdx: 0 });
+                        setRowContextMenu({ x: e.clientX, y: e.clientY, rowIdx, colIdx: 0 });
+                      }}
+                      className="cursor-pointer select-none border-b border-r border-slate-800/80 px-2 py-2 text-center font-mono text-[0.85em] text-slate-500"
+                      title="点击选中行（Shift 区间多选 / Ctrl+点击 累加多选 / 右键批量操作）"
                     >
                       {(page - 1) * pageSize + rowIdx + 1}
                     </td>
@@ -690,6 +889,11 @@ export const DataGridTab: React.FC<Props> = ({
                           key={colName}
                           onClick={() => setSelectedCell({ rowIdx, colIdx })}
                           onDoubleClick={() => !isDeleted && startEditExisting(rowIdx, colIdx)}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setSelectedCell({ rowIdx, colIdx });
+                            setRowContextMenu({ x: e.clientX, y: e.clientY, rowIdx, colIdx });
+                          }}
                           className={`max-w-xs truncate border-b border-r border-slate-800/80 px-3.5 py-2 font-mono ${
                             hasEdit
                               ? 'bg-amber-950/60 text-amber-200'
@@ -759,12 +963,17 @@ export const DataGridTab: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            disabled={!selectedCell}
+            disabled={!selectedCell && selectedRows.size === 0}
             onClick={handleToggleDeleteSelectedRow}
-            className="flex h-7 w-7 items-center justify-center rounded border border-slate-700 bg-slate-800 text-rose-400 hover:bg-slate-700 disabled:opacity-40"
-            title="删除当前选中行 (-)"
+            className="flex h-7 min-w-[28px] items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800 px-1.5 text-rose-400 hover:bg-slate-700 disabled:opacity-40"
+            title={
+              selectedRows.size > 0
+                ? `标记/取消删除已勾选的 ${selectedRows.size} 行 (-)`
+                : '标记/取消删除当前选中行 (-)'
+            }
           >
             <Minus className="h-4 w-4" />
+            {selectedRows.size > 0 && <span className="text-xs font-mono">({selectedRows.size})</span>}
           </button>
           <button
             type="button"
@@ -868,6 +1077,11 @@ export const DataGridTab: React.FC<Props> = ({
         <div className="text-[13px] text-slate-400">
           {result ? (
             <>
+              {selectedRows.size > 0 && (
+                <>
+                  已选 <span className="font-mono font-semibold text-indigo-400">{selectedRows.size}</span> 行{' · '}
+                </>
+              )}
               显示第 <span className="font-mono text-slate-200">{startRecord}</span> -{' '}
               <span className="font-mono text-slate-200">{endRecord}</span> 条
               {totalCount !== null ? (
@@ -883,6 +1097,86 @@ export const DataGridTab: React.FC<Props> = ({
           )}
         </div>
       </div>
+
+      {rowContextMenu && result && (
+        <div
+          style={{ left: rowContextMenu.x, top: rowContextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 min-w-[180px] rounded-lg border border-interaction/[0.14] bg-surface-menu/95 p-1 text-xs text-content shadow-2xl backdrop-blur-xl"
+        >
+          {(() => {
+            const multiTarget =
+              selectedRows.size > 0 && selectedRows.has(rowContextMenu.rowIdx)
+                ? Array.from(selectedRows)
+                : [rowContextMenu.rowIdx];
+            const cellVal = result.rows[rowContextMenu.rowIdx]?.[rowContextMenu.colIdx];
+            return (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRowContextMenu(null);
+                    void handleBatchDeleteNow(multiTarget);
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-rose-400 hover:bg-rose-500/15"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>
+                    {multiTarget.length > 1 ? `立即删除选中的 ${multiTarget.length} 行` : '立即删除此行'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingDeletes((prev) => {
+                      const next = { ...prev };
+                      const allMarked = multiTarget.every((idx) => Boolean(next[idx]));
+                      for (const idx of multiTarget) {
+                        if (allMarked) delete next[idx];
+                        else next[idx] = true;
+                      }
+                      return next;
+                    });
+                    setRowContextMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left hover:bg-interaction/[0.08] hover:text-strong"
+                >
+                  <Minus className="h-3.5 w-3.5 text-rose-400" />
+                  <span>
+                    {multiTarget.length > 1
+                      ? `标记/取消删除这 ${multiTarget.length} 行`
+                      : pendingDeletes[rowContextMenu.rowIdx]
+                      ? '取消标记删除'
+                      : '标记删除（待应用）'}
+                  </span>
+                </button>
+                <div className="my-1 border-t border-interaction/[0.08]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const txt = cellVal === null || cellVal === undefined ? '' : String(cellVal);
+                    void navigator.clipboard?.writeText(txt);
+                    setRowContextMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left hover:bg-interaction/[0.08] hover:text-strong"
+                >
+                  <span>复制单元格值</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleSelectAllRows();
+                    setRowContextMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left hover:bg-interaction/[0.08] hover:text-strong"
+                >
+                  <span>{allRowsSelected ? '取消全选当前页' : '全选当前页'}</span>
+                </button>
+              </>
+            );
+          })()}
+        </div>
+      )}
 
       {ioModal && (
         <ImportExportModal
